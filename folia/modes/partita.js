@@ -33,7 +33,7 @@
     var theme = null
     var fontScale = 1
     var showText = true
-    var layoutCache = new Map()
+    var layoutCache = new PartitaLayoutCache()
 
     function mount(hostEl) {
       host = hostEl
@@ -59,12 +59,12 @@
     }
 
     // ---------- 分块布局（原版 buildSequentialColumns） ----------
-    function buildSequentialColumns(line, windowHeight) {
+    function buildSequentialColumns(line, theme, windowHeight, tuning) {
       var isChaotic = theme.animationIntensity === 'chaotic'
       var isCalm = theme.animationIntensity === 'calm'
       var strippedText = line.fullText.replace(/\s+/g, '')
       var totalGraphemes = Math.max(splitGraphemes(strippedText).length, line.words.length, 1)
-      var layoutUnits = Layout.buildPostLyricLayoutUnits(line, { semantic: TUNING.useSemanticLayout, sticky: true })
+      var layoutUnits = Layout.buildPostLyricLayoutUnits(line, { semantic: tuning.useSemanticLayout, sticky: true })
 
       var columnWords = []
       var baseRowHeight = 100
@@ -112,13 +112,15 @@
         var displayWords = Layout.buildDisplayWordsFromLayoutUnits(chunkUnits)
         if (chunkWords.length === 0) return
 
-        var mergedTextForConfig = chunkWords.map(function (w) { return w.text.trim() }).join('')
-        var graphemeCount = splitGraphemes(mergedTextForConfig.replace(/\s+/g, '')).length
+        // 仅 chaotic 的缩放用得上字素数，其他强度不必拼接整行文本再逐字切分
+        var graphemeCount = isChaotic
+          ? splitGraphemes(chunkWords.map(function (w) { return w.text.trim() }).join('').replace(/\s+/g, '')).length
+          : 0
         var rowBias = rowIndex - (actualRowCount - 1) / 2
         var isStaggeredLeft = rowIndex % 2 === 0
 
         // stagger 是云阶的核心动作：块位置错落有致但整体仍是一条可读的行
-        var staggerMagnitude = TUNING.staggerMin + random() * Math.max(TUNING.staggerMax - TUNING.staggerMin, 0)
+        var staggerMagnitude = tuning.staggerMin + random() * Math.max(tuning.staggerMax - tuning.staggerMin, 0)
         var staggerX = isStaggeredLeft ? -staggerMagnitude : staggerMagnitude
         var staggerScale = isCalm ? 1 : 0.8 + random() * 0.9
 
@@ -150,30 +152,56 @@
       }
     }
 
-    function getLayoutKey(line, windowHeight) {
+    function getLayoutKey(line, theme, windowHeight, tuning) {
       var windowHeightBucket = Math.round(windowHeight / 24)
       return [
         'semantic-layout-v1',
         line.startTime, line.endTime, line.words.length, line.fullText,
         window.FoliaWordSegmentation.getWordSegmentationKey(line),
         theme.animationIntensity, theme.fontWeight || 'auto',
-        windowHeightBucket, TUNING.staggerMin, TUNING.staggerMax,
-        TUNING.showGuideLines ? 1 : 0, TUNING.useSemanticLayout ? 1 : 0
+        windowHeightBucket, tuning.staggerMin, tuning.staggerMax,
+        tuning.showGuideLines ? 1 : 0, tuning.useSemanticLayout ? 1 : 0
       ].join('|')
     }
 
-    function getOrBuildLayout(line, windowHeight) {
-      var cacheKey = getLayoutKey(line, windowHeight)
-      var cached = layoutCache.get(cacheKey)
-      if (cached) return cached
+    // 布局缓存（原版 PartitaLayoutCache）：按 key 的有界缓存之外，再记住上一次请求。
+    // 播放 tick 在预热窗口内每帧请求同一行布局，输入引用未变时连缓存键都不必重建。
+    function PartitaLayoutCache() {
+      this.layouts = new Map()
+      this.lastRequest = null
+    }
 
-      var layout = buildSequentialColumns(line, windowHeight)
-      layoutCache.set(cacheKey, layout)
-      if (layoutCache.size > LAYOUT_CACHE_LIMIT) {
-        var oldestKey = layoutCache.keys().next().value
-        layoutCache.delete(oldestKey)
+    PartitaLayoutCache.prototype.getOrBuild = function (line, theme, windowHeight, tuning) {
+      var last = this.lastRequest
+      if (last && last.line === line && last.theme === theme
+        && last.windowHeight === windowHeight && last.tuning === tuning) {
+        return last.layout
+      }
+
+      var cacheKey = getLayoutKey(line, theme, windowHeight, tuning)
+      var layout = this.layouts.get(cacheKey)
+      if (!layout) {
+        layout = buildSequentialColumns(line, theme, windowHeight, tuning)
+        this.layouts.set(cacheKey, layout)
+        // 按插入顺序淘汰最老项（与上游 rememberBounded 一致）
+        if (this.layouts.size > LAYOUT_CACHE_LIMIT) {
+          var oldestKey = this.layouts.keys().next().value
+          this.layouts.delete(oldestKey)
+        }
+      }
+      this.lastRequest = {
+        line: line,
+        theme: theme,
+        windowHeight: windowHeight,
+        tuning: tuning,
+        layout: layout
       }
       return layout
+    }
+
+    PartitaLayoutCache.prototype.clear = function () {
+      this.layouts.clear()
+      this.lastRequest = null
     }
 
     // ---------- 行渲染 ----------
@@ -230,7 +258,7 @@
       var profile = resolveLineRenderProfile(line)
       var motion = lineContainerMotion(profile)
       var windowHeight = window.innerHeight
-      var layout = getOrBuildLayout(line, windowHeight)
+      var layout = layoutCache.getOrBuild(line, theme, windowHeight, TUNING)
 
       var lineEl = document.createElement('div')
       lineEl.style.cssText = [
@@ -702,7 +730,7 @@
 
       // 预热下一行布局
       if (runtimeState.upcomingLine && Runtime.shouldPreheatLine(runtimeState.upcomingLine, now, PREHEAT_WINDOW)) {
-        getOrBuildLayout(runtimeState.upcomingLine, window.innerHeight)
+        layoutCache.getOrBuild(runtimeState.upcomingLine, theme, window.innerHeight, TUNING)
       }
 
       if (!showText || !line) {
