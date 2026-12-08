@@ -393,6 +393,32 @@
         ]}
       ]
     },
+    metaphor: {
+      label: '隐喻',
+      groups: [
+        { title: '镜头', keys: [
+          { key: 'cutPace', label: '切换快慢', type: 'slider', min: 0.4, max: 2, step: 0.05, unit: 'x', default: 1 },
+          { key: 'cameraMotion', label: '运镜幅度', type: 'slider', min: 0, max: 2, step: 0.05, unit: 'x', default: 1 },
+          { key: 'negative', label: '反相镜头', type: 'switch', default: true },
+          { key: 'transitions', label: '转场', type: 'switch', default: true }
+        ]},
+        { title: '墨', keys: [
+          { key: 'flip', label: '画面反相', type: 'switch', default: false },
+          { key: 'keywordColors', label: '关键字着色', type: 'switch', default: false },
+          { key: 'flow', label: '流体', type: 'slider', min: 0, max: 2, step: 0.05, unit: 'x', default: 1 },
+          { key: 'blobs', label: '融球与装饰', type: 'slider', min: 0, max: 2, step: 0.05, unit: 'x', default: 1 },
+          { key: 'halftone', label: '网点大小', type: 'slider', min: 0.5, max: 2.5, step: 0.05, unit: 'x', default: 1 },
+          { key: 'grain', label: '颗粒', type: 'slider', min: 0, max: 2, step: 0.05, unit: 'x', default: 1 }
+        ]},
+        { title: '渲染', keys: [
+          // 插件无全局歌词画布挡位：「跟随全局」按 1 倍解释（上游 metaphor 只有分辨率，全屏着色器没有 MSAA）
+          { key: 'renderScale', label: '分辨率', type: 'segmented', options: [
+            { value: 'global', label: '跟随全局' }, { value: 0.5, label: '50%' }, { value: 0.75, label: '75%' },
+            { value: 1, label: '100%' }, { value: 1.5, label: '150%' }, { value: 2, label: '200%' }
+          ], default: 'global' }
+        ]}
+      ]
+    },
     claddagh: {
       label: '回环',
       groups: [

@@ -1,5 +1,5 @@
 // 模式注册表：替代 bridge.html 中硬编码的 modeMap，对齐 folia-major 的 visualizer registry。
-// 17 种歌词动画模式；旧 localStorage id 自动映射到新 id。
+// 18 种歌词动画模式；旧 localStorage id 自动映射到新 id。
 // 每个模式暴露统一生命周期：
 //   create(tuning) → { id, mount, setTheme, setLines, tick, destroy, [setFontScale], [setTuning] }
 // create(tuning)：tuning 为归一化后的样式参数对象（undefined 时模式用内置默认），由设置窗口调参传入。
@@ -20,7 +20,7 @@
     twgl: { file: 'vendor/twgl-full.min.js', globalCheck: function () { return window.twgl } }
   }
 
-  // 17 种模式定义（order 沿用原版 BUILTIN_VISUALIZER_MODES）
+  // 18 种模式定义（order 沿用原版 BUILTIN_VISUALIZER_MODES）
   // file 可为单个路径或路径数组（大体量模式按模块拆分，按数组顺序加载）
   var MODES = [
     // 商籁为大体量模式，拆分为 sonnet/ 目录下多个模块文件，按数组顺序加载
@@ -172,6 +172,22 @@
       'modes/machi/machi-runtime.js',
       'modes/machi.js'
     ], globalName: 'FoliaModeMachi', vendor: ['three', 'smaa'], order: 28, majorId: 'machi' },
+    // 隐喻为 three 模式（移植自 folia-major metaphor/），模块按依赖序加载：
+    // 数据/配色/字形/排版/分镜/镜头 → 图形/线稿 → 着色器/智能动感 → 运行时 → 入口
+    { id: 'metaphor', legacyIds: [], label: '隐喻', file: [
+      'modes/metaphor/metaphor-types.js',
+      'modes/metaphor/metaphor-palette.js',
+      'modes/metaphor/metaphor-glyphs.js',
+      'modes/metaphor/metaphor-layout.js',
+      'modes/metaphor/metaphor-program.js',
+      'modes/metaphor/metaphor-camera.js',
+      'modes/metaphor/metaphor-shapes.js',
+      'modes/metaphor/metaphor-figures.js',
+      'modes/metaphor/metaphor-shaders.js',
+      'modes/metaphor/metaphor-beatfx.js',
+      'modes/metaphor/metaphor-runtime.js',
+      'modes/metaphor.js'
+    ], globalName: 'FoliaModeMetaphor', vendor: ['three'], order: 29, majorId: 'metaphor' },
     { id: 'classic', legacyIds: ['liuguang'], label: '流光', file: 'modes/classic.js', globalName: 'FoliaModeClassic', vendor: [], order: 30, majorId: 'classic' },
     { id: 'cadenza', legacyIds: ['xinxiang'], label: '心象', file: 'modes/cadenza.js', globalName: 'FoliaModeCadenza', vendor: ['pretext'], order: 40, majorId: 'cadenza' },
     { id: 'partita', legacyIds: ['yunjie'], label: '云阶', file: 'modes/partita.js', globalName: 'FoliaModePartita', vendor: [], order: 50, majorId: 'partita' },

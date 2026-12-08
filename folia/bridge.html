@@ -405,7 +405,7 @@ function broadcastTheme(){
   if(activeBg&&activeBg.setTheme){try{activeBg.setTheme(currentTheme)}catch(e){}}
 }
 
-// 切换歌词动画模式（17 种，vendor 与模式脚本由注册表按需懒加载）
+// 切换歌词动画模式（18 种，vendor 与模式脚本由注册表按需懒加载）
 async function switchToMode(id){
   switchingMode=true;
   activeMode=null; // 先清空引用，避免加载期间 tick 调到已销毁的旧实例
@@ -701,7 +701,7 @@ function onSongMaybeChanged(){
 var lyricsLayer=document.getElementById('lyrics-layer');
 var subtitleBar=document.getElementById('subtitle-bar');
 // 旧歌词行渲染体系（currentLineEl/进出退场调度/initFume/renderLyricLine/createNewLine/
-// updateWordStates/modeMap 分发）已整体移除，歌词渲染由 17 种新模式在 folia-mode-host 内自持完成。
+// updateWordStates/modeMap 分发）已整体移除，歌词渲染由 18 种新模式在 folia-mode-host 内自持完成。
 
 // ===== 队列 =====
 var queueList=document.getElementById('queue-list');
