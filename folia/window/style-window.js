@@ -17,7 +17,8 @@
     paused: false,
     sampleId: 'default'
   }
-  var stage = null             // FoliaSampleStage 实例
+  var stage = null             // FoliaSampleStage 实例（未播放时的示例预览）
+  var stageMode = 'sample'     // 舞台模式：sample（未播放，样例预览数据）| mirror（播放中，真实渲染等比缩放）
   var bgPreview = null         // 舞台背景预览实例（FoliaBackgrounds.previewCreate）
   var bgPreviewToken = 0
   var draftTuning = null       // 动画页滑条 draft（完整 tuning 对象）
@@ -91,38 +92,23 @@
     stageCol.className = 'fsw-stage-col'
     var stageBox = document.createElement('div')
     stageBox.className = 'fsw-stage'
+    // 示例舞台（未播放时）：样例预览数据驱动的独立实例
     var stageHost = document.createElement('div')
     stageBox.appendChild(stageHost)
-    // 舞台工具（预览源切换 + 暂停）
+    // 镜像舞台（播放中）：真实渲染层等比缩放（桥接按播放状态与场景状态决定内容）
+    var mirrorHost = document.createElement('div')
+    mirrorHost.className = 'fsw-mirror-host'
+    stageBox.appendChild(mirrorHost)
+    // 舞台工具（暂停）
     var tools = document.createElement('div')
     tools.className = 'fsw-stage-tools'
-    var sourceSwitch = document.createElement('div')
-    sourceSwitch.className = 'fsw-source-switch'
-    var builtinBtn = document.createElement('button')
-    builtinBtn.className = 'fsw-source-btn active'
-    builtinBtn.type = 'button'
-    builtinBtn.textContent = '示例'
-    var liveBtn = document.createElement('button')
-    liveBtn.className = 'fsw-source-btn'
-    liveBtn.type = 'button'
-    liveBtn.textContent = '实时'
-    builtinBtn.addEventListener('click', function () { setSource('builtin') })
-    liveBtn.addEventListener('click', function () { setSource('live') })
-    sourceSwitch.appendChild(builtinBtn)
-    sourceSwitch.appendChild(liveBtn)
-    tools.appendChild(sourceSwitch)
     var pauseBtn = document.createElement('button')
     pauseBtn.className = 'fsw-pause-btn'
     pauseBtn.type = 'button'
-    pauseBtn.title = '暂停预览'
     pauseBtn.innerHTML = '<svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>'
     pauseBtn.addEventListener('click', function () {
       state.paused = !state.paused
-      if (stage) stage.setPaused(state.paused)
-      pauseBtn.innerHTML = state.paused
-        ? '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'
-        : '<svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>'
-      pauseBtn.title = state.paused ? '继续预览' : '暂停预览'
+      applyPause()
     })
     tools.appendChild(pauseBtn)
     stageBox.appendChild(tools)
@@ -169,7 +155,7 @@
     root._refs = {
       win: win, stageHost: stageHost, shelf: shelf, shelfCount: shelfCount,
       tabs: tabs, colBody: colBody, resetBtn: resetBtn,
-      builtinBtn: builtinBtn, liveBtn: liveBtn, stageBox: stageBox
+      mirrorHost: mirrorHost, pauseBtn: pauseBtn, stageBox: stageBox
     }
 
     // Esc 关闭
@@ -225,7 +211,7 @@
 
   // ===== 舞台背景实例 =====
   function rebuildBgPreview() {
-    if (!root) return
+    if (!root || stageMode !== 'sample') return
     var token = ++bgPreviewToken
     if (bgPreview) {
       try { bgPreview.destroy() } catch (e) { /* 忽略 */ }
@@ -285,13 +271,67 @@
     }
   }
 
-  function setSource(next) {
-    if (state.source === next) return
-    state.source = next
-    if (stage) stage.setSource(next)
-    root._refs.builtinBtn.classList.toggle('active', next === 'builtin')
-    root._refs.liveBtn.classList.toggle('active', next === 'live')
-    if (next === 'live') rebuildBgPreview()
+  // ===== 舞台模式（示例预览 / 真实渲染镜像） =====
+  // 播放中：不再用独立预览实例，把真实渲染层移进舞台做等比缩放（桥接 mirrorRealRendering）；
+  // 未播放（含暂停）：用样例预览数据（sample-stage 的 builtin 源），并暂停主页面渲染省 GPU。
+  function updatePauseButton() {
+    var btn = root && root._refs.pauseBtn
+    if (!btn) return
+    btn.innerHTML = state.paused
+      ? '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'
+      : '<svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>'
+    btn.title = state.paused ? '继续预览' : '暂停预览'
+  }
+
+  function applyPause() {
+    if (stageMode === 'mirror') bridge().setMainModePaused(state.paused)
+    else if (stage) stage.setPaused(state.paused)
+    updatePauseButton()
+  }
+
+  function applyStageMode() {
+    if (!state.open) return
+    if (getState().isPlaying) enterMirror()
+    else enterSample()
+  }
+
+  function enterMirror() {
+    if (stageMode === 'mirror') {
+      // 已镜像：场景 running/回退可能换了层组成，交给桥接同步
+      if (window.FoliaBridge.syncMirrorLayers) window.FoliaBridge.syncMirrorLayers()
+      return
+    }
+    stageMode = 'mirror'
+    destroyBgPreview()
+    if (stage) {
+      try { stage.destroy() } catch (e) { /* 忽略 */ }
+      stage = null
+    }
+    root._refs.stageHost.style.display = 'none'
+    root._refs.mirrorHost.style.display = 'block'
+    // 镜像要真实渲染层持续出帧：暂停只由暂停按钮控制
+    bridge().setMainModePaused(Boolean(state.paused))
+    bridge().mirrorRealRendering(root._refs.mirrorHost)
+    updatePauseButton()
+  }
+
+  function enterSample() {
+    if (stageMode === 'sample' && stage) {
+      updatePauseButton()
+      return
+    }
+    stageMode = 'sample'
+    bridge().unmirrorRealRendering()
+    root._refs.mirrorHost.style.display = 'none'
+    root._refs.stageHost.style.display = ''
+    bridge().setMainModePaused(true)
+    var st = getState()
+    ensureStage()
+    stage.setSource('builtin')
+    stage.setMode(st.animMode, tunings().getModeTuning(st.animMode))
+    stage.setPaused(state.paused)
+    rebuildBgPreview()
+    updatePauseButton()
   }
 
   // ===== 样式架 =====
@@ -703,7 +743,7 @@
         var next = JSON.parse(JSON.stringify(current))
         setPath(next, key, value)
         draftTuning = next
-        var liveApplied = stage && stage.applyTuningDraft(modeId, next)
+        var liveApplied = stage ? stage.applyTuningDraft(modeId, next) : bridge().applyModeTuningDraft(modeId, next)
         if (commit) {
           var saved = tunings().setModeTuning(modeId, setPathPatch(key, value))
           draftTuning = saved
@@ -1468,32 +1508,35 @@
     state.tab = 'visualizer'
     state.source = 'builtin'
     state.paused = false
+    stageMode = 'sample'
+    if (stage) {
+      stage.destroy()
+      stage = null
+    }
     root.style.display = 'flex'
     syncThemeVars()
-    // 主页面渲染暂停（GPU 让给预览舞台）
-    bridge().setMainModePaused(true)
-    // 舞台：当前样式 + 已保存 tuning + 已保存背景
-    var st = getState()
-    ensureStage()
-    stage.setSource('builtin')
-    stage.setMode(st.animMode, tunings().getModeTuning(st.animMode))
-    rebuildBgPreview()
-    root._refs.builtinBtn.classList.add('active')
-    root._refs.liveBtn.classList.remove('active')
     renderShelf()
+    // 舞台：播放中镜像真实渲染（等比缩放）；未播放用示例预览数据
+    applyStageMode()
     switchTab('visualizer')
   }
 
   function close() {
     if (!state.open) return
     state.open = false
+    bridge().unmirrorRealRendering()
     bridge().setMainModePaused(false)
     destroyBgPreview()
     if (stage) {
       stage.destroy()
       stage = null
     }
-    if (root) root.style.display = 'none'
+    stageMode = 'sample'
+    if (root) {
+      root._refs.mirrorHost.style.display = 'none'
+      root._refs.stageHost.style.display = ''
+      root.style.display = 'none'
+    }
   }
 
   // ===== 桥接回调（bridge 状态变化时刷新窗口） =====
@@ -1529,10 +1572,16 @@
       if (!state.open) return
       if (state.tab === 'common') renderTab()
     },
-    // 场景状态变化（bridge onSceneStatus 触发）：场景页刷新状态提示与座位图
+    // 场景状态变化（bridge onSceneStatus 触发）：场景页刷新；镜像模式下同步镜像的层组成
     onSceneChange: function () {
       if (!state.open) return
+      if (stageMode === 'mirror' && window.FoliaBridge.syncMirrorLayers) window.FoliaBridge.syncMirrorLayers()
       if (state.tab === 'scene') renderTab()
+    },
+    // 播放状态翻转（bridge 在 is_playing 变化时通知）：镜像 ↔ 示例预览自动切换
+    onPlaybackStateChange: function () {
+      if (!state.open) return
+      applyStageMode()
     },
     // 主题来源/深浅色/主题内容变化（bridge refreshTheme 触发）：舞台换主题 + 界面变量同步
     onThemeSourceChange: function () {

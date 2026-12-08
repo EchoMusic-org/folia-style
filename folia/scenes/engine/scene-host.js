@@ -384,6 +384,63 @@
       })
     }
 
+    /** 表面上的歌词实例（判断能否热更、批量转发用）。 */
+    function collectModeInstances() {
+      var list = []
+      for (var i = 0; i < surfaceBoxes.length; i += 1) {
+        if (surfaceBoxes[i].modeInstance) list.push(surfaceBoxes[i].modeInstance)
+      }
+      if (overlayModeInstance) list.push(overlayModeInstance)
+      return list
+    }
+
+    /**
+     * 提交调参：模式/背景 id 变了或实例支持 setTuning 就热更；
+     * 不支持热更的实例（sonnet/monet/diorama/still）整组重建——对齐主页面 applyModeTuning 的语义。
+     */
+    function applyTuning() {
+      if (!shown) return
+      var ids = currentModeIds()
+      if (ids.modeId !== borrowedModeId || ids.bgId !== borrowedBgId) {
+        rebuildBorrowed()
+        return
+      }
+      var instances = collectModeInstances()
+      for (var i = 0; i < instances.length; i += 1) {
+        if (typeof instances[i].setTuning !== 'function') {
+          rebuildBorrowed()
+          return
+        }
+      }
+      syncBorrowed()
+    }
+
+    /** 拖动滑条时的草稿参数：只在所有表面实例都支持热更时应用（否则松手提交时再重建）。 */
+    function applyTuningDraft(tuning) {
+      if (!shown) return false
+      var instances = collectModeInstances()
+      if (instances.length === 0) return false
+      for (var i = 0; i < instances.length; i += 1) {
+        if (typeof instances[i].setTuning !== 'function') return false
+      }
+      try {
+        for (var j = 0; j < instances.length; j += 1) instances[j].setTuning(tuning)
+        return true
+      } catch (e) {
+        return false
+      }
+    }
+
+    /** 副歌词开关转发给表面实例（町景 NEXT 全息面板等模式的显隐）。 */
+    function setSubtitleEnabled(enabled) {
+      var instances = collectModeInstances()
+      for (var i = 0; i < instances.length; i += 1) {
+        if (typeof instances[i].setSubtitleEnabled === 'function') {
+          try { instances[i].setSubtitleEnabled(enabled) } catch (e) { /* 忽略 */ }
+        }
+      }
+    }
+
     function frameFor(item, base) {
       if (item.theme === base.theme) return base
       var frame = item.frame || (item.frame = {})
@@ -709,6 +766,9 @@
       setPaused: function (value) { paused = Boolean(value) },
       syncBorrowed: syncBorrowed,
       rebuildBorrowed: rebuildBorrowed,
+      applyTuning: applyTuning,
+      applyTuningDraft: applyTuningDraft,
+      setSubtitleEnabled: setSubtitleEnabled,
       /** 表面歌词实例的整体透明度（对应主页面 visualizerOpacity；不影响大厅画面）。 */
       setLyricsOpacity: function (value) {
         var opacity = Math.min(1, Math.max(0, Number(value) || 1))

@@ -359,6 +359,8 @@ function reFilterLyrics(){
   S.adaptedLines=window.FoliaLyricsData.adaptLines(S.lyricLines)
   S.lyricIndex=-1
   pushAdaptedLinesToMode()
+  // 场景 running 时表面实例同样要收新歌词（歌词过滤/晚到的歌词）
+  if(sceneActive&&sceneHost)sceneHost.syncBorrowed()
 }
 function saveLyricFilterSettings(){
   try{
@@ -457,7 +459,8 @@ async function switchToMode(id){
 function applyModeTuning(modeId,tuning){
   if(window.FoliaRegistry.resolveId(modeId)!==currentAnimMode)return;
   if(sceneActive){
-    if(sceneHost)sceneHost.syncBorrowed();
+    // 表面实例能热更（setTuning）就热更；不支持的模式（sonnet/monet/diorama/still）由宿主整组重建
+    if(sceneHost)sceneHost.applyTuning();
     return
   }
   if(activeMode&&typeof activeMode.setTuning==='function'){
@@ -933,7 +936,9 @@ window.addEventListener('message',function(ev){
       break;
     case'echo-folia:snapshot':
       var snap=d.payload;
+      var wasPlayingBeforeSnapshot=S.isPlaying;
       S.track=snap.track;S.isPlaying=snap.isPlaying;
+      if(Boolean(wasPlayingBeforeSnapshot)!==Boolean(S.isPlaying))notifyPlaybackState();
       S.currentTimeMs=snap.currentTime*1000;S.durationMs=snap.duration*1000;
       lastPositionMs=S.currentTimeMs;lastPositionAtMs=Date.now();
       S.volume=snap.volume;S.playMode=snap.playMode;
@@ -982,11 +987,15 @@ window.addEventListener('message',function(ev){
       S.adaptedLines=window.FoliaLyricsData.adaptLines(S.lyricLines);
       S.lyricIndex=-1;
       pushAdaptedLinesToMode();
+      // 场景 running 时表面实例同样要收新歌词（换歌/歌词晚到/过滤后重设）
+      if(sceneActive&&sceneHost)sceneHost.syncBorrowed();
       break;
     case'echo-folia:position':
+      var wasPlayingBeforePosition=S.isPlaying;
       S.currentTimeMs=d.payload.position_ms||0;
       S.durationMs=d.payload.duration_ms||0;
       S.isPlaying=d.payload.is_playing;
+      if(Boolean(wasPlayingBeforePosition)!==Boolean(S.isPlaying))notifyPlaybackState();
       lastPositionMs=S.currentTimeMs;lastPositionAtMs=Date.now();
       extrapolateSpeed=d.payload.is_playing?1:0;
       updatePlayButton();updateProgress();updateCapsuleState();
@@ -1682,6 +1691,99 @@ function initSceneHost(){
   if(saved)sceneHost.setSceneId(saved);
 }
 
+// ===== 真实渲染镜像（样式窗口的等比缩放预览） =====
+// 播放中打开样式窗口时，窗口不再用示例实例预览，而是把「真实渲染层」移进窗口舞台里的一个
+// 逻辑尺寸缩放容器，按舞台大小等比缩放（letterbox）；未播放（含暂停）时由窗口走示例预览数据。
+// 只做视觉缩放：逻辑尺寸（#app 尺寸）不变，场景投影/表面 matrix3d/模式尺寸都不变，不额外起实例。
+var mirrorState=null   // { container, scaler, observer, logicalW, logicalH, layers:[] }
+
+// 当前真正的渲染层：场景 running 时只有场景根；加载中/失败/无场景时是背景层+模式层
+function realRenderingLayers(){
+  if(sceneActive){
+    var sceneRoot=document.getElementById('folia-scene-root');
+    return sceneRoot?[sceneRoot]:[];
+  }
+  return[
+    document.getElementById('folia-bg-host'),
+    document.getElementById('folia-mode-host')
+  ].filter(Boolean)
+}
+
+function mirrorRealRendering(container){
+  if(!container)return;
+  if(mirrorState)unmirrorRealRendering();
+  var app=document.getElementById('app');
+  var logicalW=Math.max(1,app.clientWidth);
+  var logicalH=Math.max(1,app.clientHeight);
+  var scaler=document.createElement('div');
+  scaler.className='fsw-mirror-scaler';
+  scaler.style.cssText='position:absolute;left:0;top:0;transform-origin:0 0;overflow:hidden';
+  scaler.style.width=logicalW+'px';
+  scaler.style.height=logicalH+'px';
+  container.appendChild(scaler);
+  mirrorState={container:container,scaler:scaler,logicalW:logicalW,logicalH:logicalH,layers:[],observer:null};
+  syncMirrorLayers();
+  layoutMirror();
+  try{
+    mirrorState.observer=new ResizeObserver(layoutMirror);
+    mirrorState.observer.observe(container);
+  }catch(e){ /* 无 ResizeObserver 时退化为打开时算一次 */ }
+}
+
+// 场景状态变化（running ↔ 回退）时切换镜像的层组成
+function syncMirrorLayers(){
+  if(!mirrorState)return;
+  var want=realRenderingLayers();
+  var have=mirrorState.layers;
+  var same=want.length===have.length;
+  if(same){
+    for(var i=0;i<want.length;i+=1){ if(want[i]!==have[i]){ same=false; break } }
+  }
+  if(same)return;
+  var app=document.getElementById('app');
+  have.forEach(function(el){
+    if(!el)return;
+    if(el.parentNode)el.parentNode.removeChild(el);
+    app.appendChild(el);
+  });
+  mirrorState.layers=[];
+  want.forEach(function(el){
+    if(!el)return;
+    mirrorState.scaler.appendChild(el);
+    mirrorState.layers.push(el);
+  });
+}
+
+function layoutMirror(){
+  if(!mirrorState)return;
+  var rect=mirrorState.container.getBoundingClientRect();
+  if(rect.width<1||rect.height<1)return;
+  var scale=Math.min(rect.width/mirrorState.logicalW,rect.height/mirrorState.logicalH);
+  var offsetX=(rect.width-mirrorState.logicalW*scale)/2;
+  var offsetY=(rect.height-mirrorState.logicalH*scale)/2;
+  mirrorState.scaler.style.transform='translate('+offsetX+'px,'+offsetY+'px) scale('+scale+')';
+}
+
+function unmirrorRealRendering(){
+  if(!mirrorState)return;
+  if(mirrorState.observer){try{mirrorState.observer.disconnect()}catch(e){}}
+  var app=document.getElementById('app');
+  mirrorState.layers.forEach(function(el){
+    if(!el)return;
+    if(el.parentNode)el.parentNode.removeChild(el);
+    app.appendChild(el);
+  });
+  if(mirrorState.scaler.parentNode)mirrorState.scaler.parentNode.removeChild(mirrorState.scaler);
+  mirrorState=null;
+}
+
+// 播放状态变化通知（只在真正翻转时发一次）：样式窗口据此在「镜像」与「示例预览」间切换
+function notifyPlaybackState(){
+  if(window.FoliaStyleWindow&&window.FoliaStyleWindow.onPlaybackStateChange){
+    window.FoliaStyleWindow.onPlaybackStateChange(Boolean(S.isPlaying));
+  }
+}
+
 // ===== 对样式设置窗口的桥接 API =====
 // 窗口（window/style-window.js）运行于同一 iframe，直接调用 bridge 内部函数与状态；
 // 回调（onModeChange 等）由窗口按需挂到 window.FoliaStyleWindow 上
@@ -1812,11 +1914,26 @@ window.FoliaBridge={
     try{ window.FoliaSceneTunings.setSceneId(resolved) }catch(e){}
     return sceneHost?sceneHost.setSceneId(resolved):Promise.resolve()
   },
+  // 真实渲染镜像（样式窗口的等比缩放预览；播放中由窗口调用）
+  mirrorRealRendering:function(container){ mirrorRealRendering(container) },
+  unmirrorRealRendering:function(){ unmirrorRealRendering() },
+  syncMirrorLayers:function(){ syncMirrorLayers() },
+  isMirroring:function(){ return Boolean(mirrorState) },
+  // 拖滑条时的草稿参数：不落盘、直接热更真实实例；不能热更时返回 false（松手提交时整组重建）
+  applyModeTuningDraft:function(modeId,tuning){
+    if(window.FoliaRegistry.resolveId(modeId)!==currentAnimMode)return false;
+    if(sceneActive)return sceneHost?sceneHost.applyTuningDraft(tuning):false;
+    if(activeMode&&typeof activeMode.setTuning==='function'){
+      try{activeMode.setTuning(tuning);return true}catch(e){return false}
+    }
+    return false
+  },
   // 「显示副歌词」开关变化（样式窗口「字幕」页）：通知当前模式（町景 NEXT 全息面板显隐）
   onSubtitleEnabledChange:function(enabled){
     if(activeMode&&activeMode.setSubtitleEnabled){
       try{activeMode.setSubtitleEnabled(enabled!==false)}catch(e){}
     }
+    if(sceneActive&&sceneHost)sceneHost.setSubtitleEnabled(enabled!==false);
   },
   sendCmd:sendCmd
 };

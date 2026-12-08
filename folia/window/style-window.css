@@ -425,3 +425,8 @@
 .fsw-seat-legend .sw.accent{background:var(--fsw-accent,#00f5d4)}
 .fsw-seat-legend .sw.preferred{outline:1px solid var(--fsw-accent,#00f5d4);outline-offset:1px}
 .fsw-seat-legend .sw.taken{background:var(--st-fill);opacity:0.5}
+
+/* ===== 舞台镜像（播放中：真实渲染层等比缩放） ===== */
+.fsw-mirror-host{position:absolute;inset:0;display:none;overflow:hidden}
+/* 镜像只用于看：指针事件全部禁用（表面盒子默认 pointer-events:auto，需强制压掉） */
+.fsw-mirror-host,.fsw-mirror-host *{pointer-events:none!important}
