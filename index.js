@@ -212,6 +212,8 @@ function createPlayerFrame(ctx, closeOverlay) {
       let stopVolumeWatch = null
       let stopFontWatch = null
       let stopWindowBackgroundWatch = null
+      let stopClimaxWatch = null
+      let lastClimaxKey = ''
       let commandQueue = Promise.resolve()
       let positionHeartbeatTimer = null
 
@@ -317,6 +319,25 @@ function createPlayerFrame(ctx, closeOverlay) {
         }
       }
 
+      // 高潮标记：宿主 stores.player.climaxMarks 是相对歌曲时长的比例 [{ start, end }]
+      // （end 等于 start 表示只有一个点），切歌后异步获取。读取与判重方式参考 Lyrics-bridge（灵动岛）插件。
+      const readClimaxMarks = () => {
+        try {
+          const marks = ctx.stores.player.climaxMarks
+          if (!Array.isArray(marks)) return []
+          return marks
+            .filter((mark) => Number.isFinite(Number(mark?.start)) && Number(mark.start) >= 0)
+            .map((mark) => ({
+              start: Number(mark.start),
+              end: Number.isFinite(Number(mark.end)) ? Number(mark.end) : Number(mark.start),
+            }))
+            .sort((a, b) => a.start - b.start)
+        } catch (e) {
+          return []
+        }
+      }
+      const climaxKey = (marks) => marks.map((mark) => `${mark.start}:${mark.end}`).join(',')
+
       // 构造完整快照
       const buildSnapshot = () => {
         const player = ctx.stores.player
@@ -350,6 +371,8 @@ function createPlayerFrame(ctx, closeOverlay) {
           playMode: String(player.playMode || 'list'),
           isFavorited,
           coverBlur,
+          // 高潮标记（相对时长的比例，可能为空；切歌后由宿主异步补到，另行推送）
+          climaxMarks: readClimaxMarks(),
           lyric: {
             currentIndex: Number(lyric.currentIndex ?? -1),
             tips: lyric.isLoading ? '歌词加载中...' : lyric.tips || '',
@@ -587,6 +610,19 @@ function createPlayerFrame(ctx, closeOverlay) {
         })
       }
 
+      // 推送高潮标记（只在变化时）
+      const pushClimaxMarks = () => {
+        if (!ready) return
+        const marks = readClimaxMarks()
+        const key = climaxKey(marks)
+        if (key === lastClimaxKey) return
+        lastClimaxKey = key
+        postToFrame({
+          type: 'echo-folia:climax',
+          payload: { marks },
+        })
+      }
+
       // 订阅歌词 store:用标量 getter 的 watch 代替 Pinia $subscribe。
       // $subscribe 内部是对整个 $state 的 deep watch,每次行切换都会深遍历
       // 全部 state(含候选歌词缓存),是行切换卡顿的来源之一;此处只依赖
@@ -638,6 +674,18 @@ function createPlayerFrame(ctx, closeOverlay) {
           () => {
             if (!ready || disposed) return
             pushSnapshot()
+          },
+        )
+      }
+
+      // 监听高潮标记到位（切歌后由宿主异步获取）：变化时推送一次
+      const initClimaxWatch = () => {
+        if (typeof ctx.vue?.watch !== 'function') return
+        stopClimaxWatch = ctx.vue.watch(
+          () => climaxKey(readClimaxMarks()),
+          (nextKey, previousKey) => {
+            if (disposed || nextKey === previousKey) return
+            pushClimaxMarks()
           },
         )
       }
@@ -933,6 +981,7 @@ function createPlayerFrame(ctx, closeOverlay) {
         initLyricStoreSubscription()
         initTrackWatch()
         initVolumeWatch()
+        initClimaxWatch()
         initFontWatch()
         initWindowBackgroundWatch()
         startPositionHeartbeat()
@@ -979,6 +1028,8 @@ function createPlayerFrame(ctx, closeOverlay) {
         stopTrackWatch = null
         if (stopVolumeWatch) stopVolumeWatch()
         stopVolumeWatch = null
+        if (stopClimaxWatch) stopClimaxWatch()
+        stopClimaxWatch = null
         if (stopFontWatch) stopFontWatch()
         stopFontWatch = null
         if (stopWindowBackgroundWatch) stopWindowBackgroundWatch()

@@ -681,3 +681,15 @@ body.folia-scene-on #lyrics-layer,
 body.folia-scene-on #subtitle-bar{display:none!important}
 /* 场景里的表面盒子：每帧由 scene-host 写宽度/高度/transform（transform-origin 必须是 0 0） */
 .folia-scene-surface{pointer-events:auto}
+
+/* 高潮标记：收起时只在进度条内画一个小圆点；展开时用高出进度条的细刻度（对齐上游副歌刻度观感） */
+.ctrl-climax-tick{
+  position:absolute;top:50%;transform:translate(-50%,-50%);
+  width:4px;height:4px;border-radius:50%;
+  background:var(--st-t1);opacity:0.95;pointer-events:none;
+}
+.ctrl-capsule.expanded .ctrl-climax-tick{
+  width:2px;height:9px;border-radius:1px;
+  box-shadow:0 0 4px var(--st-line2);
+}
+.ctrl-climax-tick[hidden]{display:none}

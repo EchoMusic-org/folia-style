@@ -143,6 +143,9 @@
         <span class="ctrl-time" id="time-current">0:00</span>
         <div class="ctrl-progress" id="ctrl-progress">
           <div class="ctrl-progress-fill" id="progress-fill"></div>
+          <!-- 高潮标记（副歌）起止两个刻度；数据来自宿主的 climaxMarks，支持 end 时才画第二个点 -->
+          <span class="ctrl-climax-tick" id="climax-start" hidden title="高潮开始"></span>
+          <span class="ctrl-climax-tick" id="climax-end" hidden title="高潮结束"></span>
         </div>
         <span class="ctrl-time" id="time-duration">0:00</span>
       </div>
@@ -967,6 +970,9 @@ window.addEventListener('message',function(ev){
       if(settingsOpen)updateSettingsInfo();
       // 切歌检测：主题取色更新 + （开启时）每歌随机动画
       onSongMaybeChanged();
+      // 高潮标记随快照更新（异步到位的补发走 :climax 消息）
+      if(Array.isArray(snap.climaxMarks))climaxMarks=snap.climaxMarks;
+      renderClimaxMarkers();
       // 「歌单放完」启发式：顺序播放停在队列最后一首结尾时广播一次（场景 queueEnd 事件的数据源）
       if(window.FoliaSceneQueueEnd){
         window.FoliaSceneQueueEnd.observePlayback({
@@ -989,6 +995,11 @@ window.addEventListener('message',function(ev){
       pushAdaptedLinesToMode();
       // 场景 running 时表面实例同样要收新歌词（换歌/歌词晚到/过滤后重设）
       if(sceneActive&&sceneHost)sceneHost.syncBorrowed();
+      break;
+    case'echo-folia:climax':
+      var climaxPayload=d.payload&&d.payload.marks;
+      if(Array.isArray(climaxPayload))climaxMarks=climaxPayload;
+      renderClimaxMarkers();
       break;
     case'echo-folia:position':
       var wasPlayingBeforePosition=S.isPlaying;
@@ -1474,6 +1485,29 @@ var timeCurrentEl=document.getElementById('time-current');
 // DOM 差分游标：同一秒内不重写时间文本，进度变化不足阈值不重写宽度（写入本身带 0.1s transition）
 var lastShownSecond=-1;
 var lastWrittenPct=-1;
+// 高潮标记：相对歌曲时长的比例 [{start,end}]（来自宿主 stores.player.climaxMarks，切歌后异步到位）
+var climaxMarks=[];
+// 进度条上的副歌起止刻度（取最早一段；end 等于 start 时只画起点，对齐上游「副歌起点刻度」的观感）
+function renderClimaxMarkers(){
+  var startEl=document.getElementById('climax-start');
+  var endEl=document.getElementById('climax-end');
+  if(!startEl||!endEl)return;
+  var first=null;
+  for(var i=0;i<climaxMarks.length;i+=1){
+    var mark=climaxMarks[i];
+    if(!mark)continue;
+    var start=Number(mark.start);
+    if(!isFinite(start)||start<=0||start>=1)continue;
+    first={start:start,end:Number(mark.end)};
+    break;
+  }
+  if(!first){startEl.hidden=true;endEl.hidden=true;return}
+  startEl.hidden=false;
+  startEl.style.left=(first.start*100).toFixed(3)+'%';
+  var hasEnd=isFinite(first.end)&&first.end>first.start&&first.end<=1;
+  endEl.hidden=!hasEnd;
+  if(hasEnd)endEl.style.left=(first.end*100).toFixed(3)+'%';
+}
 function tick(now){
   var dt=lastFrameNow?Math.min((now-lastFrameNow)/1000,0.05):1/60;
   lastFrameNow=now;
