@@ -396,3 +396,32 @@
   background:var(--st-fill);color:var(--st-t2);transition:all 0.15s ease;
 }
 .fsw-multi-item.checked{background:rgba(0,245,212,0.14);color:var(--st-t1);box-shadow:0 0 0 1px var(--fsw-accent,#00f5d4)}
+
+/* ===== 场景页（第三类：与歌词模式/背景并列） ===== */
+.fsw-scene-panel{display:flex;flex-direction:column}
+.fsw-scene-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:6px}
+.fsw-scene-card{
+  display:flex;flex-direction:column;gap:4px;align-items:flex-start;text-align:left;
+  padding:10px 12px;border-radius:12px;border:1px solid var(--st-line);
+  background:var(--st-fill);color:var(--st-t1);cursor:pointer;transition:all 0.15s ease;
+}
+.fsw-scene-card:hover{background:var(--st-fill2)}
+.fsw-scene-card.active{border-color:var(--fsw-accent,#00f5d4);box-shadow:0 0 0 1px var(--fsw-accent,#00f5d4)}
+.fsw-scene-card-title{font-size:12.5px;font-weight:600}
+.fsw-scene-card-desc{font-size:11px;color:var(--st-t3);line-height:1.4}
+.fsw-scene-reset{margin:14px 0 4px;height:30px;border-radius:9px;border:1px solid var(--st-line);background:var(--st-fill);color:var(--st-t2);cursor:pointer;font-size:12px}
+.fsw-scene-reset:hover{background:var(--st-fill2);color:var(--st-t1)}
+.fsw-seat-screen-line{height:4px;width:75%;margin:4px auto 3px;border-radius:9999px;background:var(--st-track)}
+.fsw-seat-screen-label{text-align:center;font-size:11px;color:var(--st-t3);margin-bottom:2px}
+.fsw-seat-box-wrap{padding:4px 8px 8px}
+.fsw-seat-box{position:relative;width:100%}
+.fsw-seat{position:absolute;transform:translate(-50%,-50%);border:none;border-radius:3px;padding:0;aspect-ratio:1;background:var(--st-fill2);cursor:pointer;transition:background 0.15s ease}
+.fsw-seat:hover{background:var(--st-track)}
+.fsw-seat.chosen{background:var(--fsw-accent,#00f5d4)}
+.fsw-seat.taken{opacity:0.5;cursor:not-allowed;background:var(--st-fill)}
+.fsw-seat.preferred{outline:1px solid var(--fsw-accent,#00f5d4);outline-offset:1px}
+.fsw-seat-legend{display:flex;align-items:center;justify-content:center;gap:14px;font-size:11px;color:var(--st-t3);margin-top:4px}
+.fsw-seat-legend .sw{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:4px;vertical-align:middle}
+.fsw-seat-legend .sw.accent{background:var(--fsw-accent,#00f5d4)}
+.fsw-seat-legend .sw.preferred{outline:1px solid var(--fsw-accent,#00f5d4);outline-offset:1px}
+.fsw-seat-legend .sw.taken{background:var(--st-fill);opacity:0.5}

@@ -15,6 +15,9 @@
     // smaa 是唯一可选库：町景 MachiPost 在 window.FoliaSmaa 缺失时自动退回 FXAA 兜底，
     // 运行目录漏拷/更新后文件丢失等场景不应砖掉整个町景
     smaa: { file: 'vendor/smaa.iife.js', optional: true, globalCheck: function () { return window.FoliaSmaa } },
+    // three examples addon（RoundedBoxGeometry + mergeGeometries）：影厅几何的刚性依赖，
+    // 由 dev/build-three-addons-vendor.mjs 生成，必须先加载 vendor/three.iife.js
+    threeAddons: { file: 'vendor/three-addons.iife.js', globalCheck: function () { return window.FoliaThreeAddons } },
     pretext: { file: 'vendor/pretext.iife.js', globalCheck: function () { return window.Pretext } },
     paperShaders: { file: 'vendor/paper-shaders.iife.js', globalCheck: function () { return window.PaperShaders } },
     twgl: { file: 'vendor/twgl-full.min.js', globalCheck: function () { return window.twgl } }

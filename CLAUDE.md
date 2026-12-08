@@ -157,6 +157,20 @@ iframe → 宿主（`bridge.html` 内 `parent.postMessage`）：
 - **明确不做**：字体样式选择与自定义字体（字体族跟随宿主）、画布图片上传池（tempera layerImages）、背景自定义图片上传。
 - **已知取舍**：cappella 头像来源对已渲染消息不回溯；字幕内容（翻译/罗马音）跟随宿主歌词页设置（iframe 内 secondary 为混合值，不可拆分）；字重全局覆盖仅接 classic/cadenza/partita/tilt/claddagh 五个模式（machi/花火/雾笺按上游 ownFontSize 自动排版不接）。
 
+## 场景（`folia/scenes/`，与歌词模式/背景并列的第三类）
+
+移植自 folia-major `src/components/scenes/`。场景 = 播放页变成的一个地方（当前只有「影厅」）：它自己画 3D 画面，把用户选的歌词样式与背景「借」去贴到场景表面（`matrix3d` 透视贴合），不再全屏渲染模式/背景。
+
+- **三层并列**：`runtime/registry.js`（歌词模式）、`backgrounds/background-registry.js`（背景）、`scenes/scene-registry.js`（场景）。场景选择与设置存在 `folia-scene-id` / `folia-scene-options` / `folia-scene-prefs`（`scenes/scene-tunings.js`），样式窗口「场景」页签操作，不进外观配置码。
+- **契约**：`scenes/definition.js`。清单是纯数据（`{format:1, engine:'^1.0', id, version, name, surfaces, lyrics, background, viewpoints, sound, quality, settings}`），坐标米制/Y 朝上/右手系；运行体 `frame({dt,now})` + 可选 `resize` + `dispose`；事件八类（songChange/blendStart/lineChange/phaseChange/play/pause/seek/queueEnd）；`load()` 第一次显示才调。
+- **加载顺序**：bridge.html 启动时同步加载契约/注册表/设置存储/引擎/kit；每个场景的 `entry.js`（清单 + load 闭包）由 `FoliaSceneRegistry.ready()` 懒加载；运行体脚本（`scenes/cinema/*.js`）第一次显示场景时按 `SCENES[].files` 顺序懒加载（vendor 先于脚本）。新增场景：写 `scenes/<id>/entry.js` → 在 `scene-registry.js` 的 `SCENES` 登记 id/entry/files/vendor → 若加进内建名单同步改 `definition.js` 的 `BUILTIN_SCENE_IDS`（启动断言要求两者一致）。
+- **影厅降级**：宿主无截屏 API → `ctx.surfaces.sample` 恒 null（影厅回落到封面三段色的放映光）；宿主无 PCM/音频注入 → `ctx.sound` 为 silent 实现（`scene-sound.js`，`setAcoustics` 调用点保留）；无自动混音 → `handoff` 恒 null；「歌单放完」用 snapshot 启发式（顺序播放停在最后一首结尾，`queue-end.js`）。
+- **门控不变式**：场景 `running` 时主模式/背景实例被销毁，表面用 `FoliaRegistry.previewCreate` / `FoliaBackgrounds.previewCreate` 起第二实例；`switchToMode/switchToBackground/applyModeTuning/applyBgTuning/broadcastTheme/applyFontScale` 都先判 `sceneActive`；失败/退出由 `onSceneStatus` 恢复原样式（`ensureMainRendering`）。样式窗口打开时场景帧一并暂停（`setMainModePaused`）。
+- **WebGL 上下文纪律**：场景 1 + 表面模式 ≤1 + 表面背景 ≤1；`threeStage.dispose()` 必 `forceContextLoss`；表面实例销毁后对残留 canvas 兜底 `WEBGL_lose_context`；`stop()` 先摘 `webglcontextlost` 监听再 dispose；context lost 只重载一次，第二次回退。
+- **three examples addon**：影厅几何用到 `RoundedBoxGeometry` / `mergeGeometries`，由 `dev/build-three-addons-vendor.mjs` 从钉死 three@0.185.1 生成 `vendor/three-addons.iife.js`（`window.FoliaThreeAddons`，哈希钉死），产物入库；网络受限时 `NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:3770`。
+- **帧循环**：bridge 的 `tick(now)` 末尾调 `sceneHost.frame(now, dt)`；场景帧不受歌词行门控（纯音乐也跑），dt 由场景自限 0.1s；场景 running 时暂停态也走 rAF（幕间/尘埃需要连续帧）。
+- **设置 UI**：`window/scene-settings-panel.js`（场景页）+ `window/scene-seat-map.js`（通用座位图，只读视点锚点，不 import 场景代码）；场景不在样式窗口里实时预览（宿主只认播放页）。
+
 ## 上游三大样式移植（町景 / 花火 / 雾笺）
 
 均整只移植自 folia-major（React+TS+Pixi/three/原生 WebGL2 → 原生 JS IIFE 模块目录 + 单入口），全部配置项开放（`runtime/tunings.js` schema 与上游 SettingsPanel/zh-CN 文案逐项对齐）。

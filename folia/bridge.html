@@ -13,6 +13,8 @@
   <div id="folia-bg-host" style="position:absolute;inset:0;overflow:hidden;z-index:1;"></div>
   <!-- 新歌词模式宿主：13 种模式自持 DOM 挂载点 -->
   <div id="folia-mode-host" style="position:absolute;inset:0;overflow:hidden;z-index:5;"></div>
+  <!-- 场景根：z-index 8 落在歌词模式层(5)与底部控制条(10)之间；显隐由 body.folia-scene-on 控制（base.css） -->
+  <div id="folia-scene-root" style="position:absolute;inset:0;overflow:hidden;z-index:8;touch-action:none"></div>
   <!-- 旧几何背景层：已由新背景系统接管，默认隐藏（updateLegacyLayers 控制） -->
   <div class="geo-layer" id="geo-layer" style="display:none"></div>
   <div class="center-glow"></div>
@@ -178,9 +180,28 @@
 <script src="runtime/registry.js"></script>
 <script src="backgrounds/paper-mount.js"></script>
 <script src="backgrounds/background-registry.js"></script>
+<!-- 场景（第三类：与歌词模式/背景并列）：契约、注册表、设置存储、引擎与 kit；场景运行体由注册表按需懒加载 -->
+<script src="scenes/definition.js"></script>
+<script src="scenes/scene-registry.js"></script>
+<script src="scenes/scene-tunings.js"></script>
+<script src="scenes/engine/scene-events.js"></script>
+<script src="scenes/engine/scene-placement.js"></script>
+<script src="scenes/engine/surface-quad.js"></script>
+<script src="scenes/engine/surface-sample.js"></script>
+<script src="scenes/engine/lyric-phase.js"></script>
+<script src="scenes/engine/queue-end.js"></script>
+<script src="scenes/engine/scene-viewpoints.js"></script>
+<script src="scenes/engine/scene-sound.js"></script>
+<script src="scenes/engine/scene-theme.js"></script>
+<script src="scenes/engine/scene-signals.js"></script>
+<script src="scenes/kit/three-stage.js"></script>
+<script src="scenes/kit/camera.js"></script>
+<script src="scenes/engine/scene-host.js"></script>
 <!-- 样式设置二级窗口（面板样式项统一收口于此，复刻上游 VisPlayground） -->
 <link rel="stylesheet" href="window/style-window.css">
 <script src="window/panel-kit.js"></script>
+<script src="window/scene-seat-map.js"></script>
+<script src="window/scene-settings-panel.js"></script>
 <script src="window/sample-stage.js"></script>
 <script src="window/frozen-picture.js"></script>
 <script src="window/style-window.js" defer></script>
@@ -247,6 +268,8 @@ var activeMode=null;                // 当前模式实例（FoliaRegistry.switch
 var switchingMode=false;            // 模式切换中标记
 var activeBg=null;                  // 当前背景实例（FoliaBackgrounds.switchBackground 返回）
 var mainModePaused=false;           // 样式设置窗口打开时暂停主页面模式（GPU 让给预览舞台）
+var sceneHost=null;                 // 场景宿主（第三类：与歌词模式/背景并列；启动段创建）
+var sceneActive=false;              // 场景 running 中：主模式/背景让位，表面用 previewCreate 第二实例
 var frameListeners=[];              // 实时帧订阅（样式设置窗口的实时预览源）
 // 宿主窗口背景有效状态（echo-folia:window-background / echo-folia:init 推送）：
 // { enabled:窗口背景是否开启, frosted:毛玻璃, opacity:背景不透明度 0~1, keepOnBlur:失焦保持毛玻璃 }，transparent 背景消费
@@ -403,10 +426,18 @@ function refreshTheme(){
 function broadcastTheme(){
   if(activeMode&&activeMode.setTheme){try{activeMode.setTheme(currentTheme)}catch(e){}}
   if(activeBg&&activeBg.setTheme){try{activeBg.setTheme(currentTheme)}catch(e){}}
+  // 场景 running 时主题要同步到表面上的第二实例（来源：歌曲亮暗对里的对应一侧）
+  if(sceneActive&&sceneHost)sceneHost.syncBorrowed();
 }
 
 // 切换歌词动画模式（18 种，vendor 与模式脚本由注册表按需懒加载）
 async function switchToMode(id){
+  // 场景 running 时主实例不存在：只记下选择，让表面实例热更（恢复时再按新选择重建）
+  if(sceneActive){
+    currentAnimMode=window.FoliaRegistry.resolveId(id);
+    if(sceneHost)sceneHost.syncBorrowed();
+    return
+  }
   switchingMode=true;
   activeMode=null; // 先清空引用，避免加载期间 tick 调到已销毁的旧实例
   try{
@@ -425,6 +456,10 @@ async function switchToMode(id){
 // 应用样式参数变化：当前模式实例支持 setTuning 则热更，否则销毁重建（携带新 tuning）
 function applyModeTuning(modeId,tuning){
   if(window.FoliaRegistry.resolveId(modeId)!==currentAnimMode)return;
+  if(sceneActive){
+    if(sceneHost)sceneHost.syncBorrowed();
+    return
+  }
   if(activeMode&&typeof activeMode.setTuning==='function'){
     try{activeMode.setTuning(tuning);return}catch(e){console.warn('[Folia] 模式参数热更失败，转重建',e)}
   }
@@ -606,14 +641,6 @@ function buildBackgroundConfig(mode){
 // 切换背景（7 种，经 FoliaBackgrounds 调度）
 async function switchToBackground(mode){
   backgroundMode=window.FoliaBackgrounds.resolveId(mode);
-  try{
-    activeBg=await window.FoliaBackgrounds.switchBackground(backgroundMode,document.getElementById('folia-bg-host'),{
-      theme:currentTheme,coverUrl:S.coverUrl,
-      config:buildBackgroundConfig(backgroundMode)
-    });
-    if(activeBg.setTheme&&currentTheme)activeBg.setTheme(currentTheme);
-    if(activeBg.setCoverUrl)activeBg.setCoverUrl(S.coverUrl);
-  }catch(e){console.warn('[Folia] 背景切换失败',e)}
   updateLegacyLayers();
   if(window.FoliaStyleWindow&&window.FoliaStyleWindow.onBackgroundChange){
     window.FoliaStyleWindow.onBackgroundChange();
@@ -622,6 +649,19 @@ async function switchToBackground(mode){
   ensureTransparentTakeover();
   // 上报当前背景模式：宿主据此挂 folia-transparent-bg（透明模式下让出覆盖层背景、隐藏主界面）并回推窗口背景状态
   try{parent.postMessage({source:'echo-folia-child',type:'echo-folia:background-mode',payload:{mode:backgroundMode}},'*')}catch(e){}
+  // 场景 running 时主背景不存在：表面上的背景实例整组重建
+  if(sceneActive){
+    if(sceneHost)sceneHost.rebuildBorrowed();
+    return
+  }
+  try{
+    activeBg=await window.FoliaBackgrounds.switchBackground(backgroundMode,document.getElementById('folia-bg-host'),{
+      theme:currentTheme,coverUrl:S.coverUrl,
+      config:buildBackgroundConfig(backgroundMode)
+    });
+    if(activeBg.setTheme&&currentTheme)activeBg.setTheme(currentTheme);
+    if(activeBg.setCoverUrl)activeBg.setCoverUrl(S.coverUrl);
+  }catch(e){console.warn('[Folia] 背景切换失败',e)}
 }
 
 // 旧图层显隐控制：geo-layer 恒隐藏（新背景系统接管）；
@@ -663,6 +703,8 @@ function onSongMaybeChanged(){
     if(activeBg&&activeBg.setCoverUrl){
       try{activeBg.setCoverUrl(S.coverUrl)}catch(e){}
     }
+    // 场景 running 时封面要同步到表面上的背景实例
+    if(sceneActive&&sceneHost)sceneHost.syncBorrowed();
   }
   var key=songKeyOf();
   if(key!==lastSongKeyForTheme){
@@ -920,6 +962,18 @@ window.addEventListener('message',function(ev){
       if(settingsOpen)updateSettingsInfo();
       // 切歌检测：主题取色更新 + （开启时）每歌随机动画
       onSongMaybeChanged();
+      // 「歌单放完」启发式：顺序播放停在队列最后一首结尾时广播一次（场景 queueEnd 事件的数据源）
+      if(window.FoliaSceneQueueEnd){
+        window.FoliaSceneQueueEnd.observePlayback({
+          key:S.track?(S.track.id||S.track.hash||null):null,
+          playing:S.isPlaying,
+          duration:S.durationMs/1000,
+          currentTime:S.currentTimeMs/1000,
+          playMode:S.playMode,
+          queueIndex:S.queueIndex,
+          queueLength:S.queue.length
+        });
+      }
       break;
     case'echo-folia:lyrics':
       rawLyricLines=d.payload.lines||[];
@@ -1433,8 +1487,8 @@ function tick(now){
     }
   }
   // 歌词行索引 + 模式帧驱动（矫正后的歌词时间，秒；renderEndTime 内视为活动行，对齐原版行为）
+  var lyricT=effectiveLyricTimeMs()/1000;
   if(S.adaptedLines.length){
-    var lyricT=effectiveLyricTimeMs()/1000;
     var newIdx=window.FoliaLyricsData.findLatestActiveLineIndex(S.adaptedLines,lyricT);
     if(newIdx!==S.lyricIndex)S.lyricIndex=newIdx;
     var frameState=null;
@@ -1452,8 +1506,8 @@ function tick(now){
         try{frameListeners[li](frameState)}catch(e){}
       }
     }
-    // 主页面模式：窗口打开时暂停（GPU 让给预览舞台），关窗恢复
-    if(!mainModePaused&&activeMode&&activeMode.tick){
+    // 主页面模式：窗口打开时暂停（GPU 让给预览舞台），关窗恢复；场景 running 时主实例即使存在也不驱动
+    if(!mainModePaused&&!sceneActive&&activeMode&&activeMode.tick){
       if(!frameState){
         frameState={
           currentTime:lyricT,dt:dt,
@@ -1466,11 +1520,13 @@ function tick(now){
       }
       try{activeMode.tick(frameState)}catch(e){console.error('[Folia] 模式 tick 异常',e)}
     }
+  }else if(S.lyricIndex!==-1){
+    S.lyricIndex=-1;
   }
   // 背景帧驱动（不依赖歌词，暂停时由背景自行冻结；样式窗口打开时暂停主页面背景，GPU 让给预览）。
   // 与模式 frameState 同款模块级单对象反复覆写（背景每帧现读属性、不跨帧快照引用），省每帧字面量分配
   var sharedBgFrame={audioPower:0,audioBands:sharedAudioBands,isPlaying:false,dt:0,coverUrl:null};
-  if(!mainModePaused&&activeBg&&activeBg.tick){
+  if(!mainModePaused&&!sceneActive&&activeBg&&activeBg.tick){
     sharedBgFrame.audioPower=S.rms;
     sharedBgFrame.audioBands=buildAudioBands();
     sharedBgFrame.isPlaying=S.isPlaying;
@@ -1478,14 +1534,17 @@ function tick(now){
     sharedBgFrame.coverUrl=S.coverUrl;
     try{activeBg.tick(sharedBgFrame)}catch(e){}
   }
+  // 场景帧：不受歌词行门控（纯音乐阶段也要跑）；dt 由场景自己再限幅
+  if(sceneHost)sceneHost.frame(now,dt);
   scheduleNextFrame();
 }
 
 // 暂停时降频续帧：暂停态仍需低频 tick（lumiere 适配器依赖暂停 tick 检测 seek 补帧、
-// 进度/时间控件也要继续走），但无需 60fps 满转；播放恢复后回到 rAF 链
+// 进度/时间控件也要继续走），但无需 60fps 满转；播放恢复后回到 rAF 链。
+// 场景 running 时例外：幕间/尘埃/颗粒需要连续帧，暂停也走 rAF。
 var PAUSED_TICK_INTERVAL_MS=90;
 function scheduleNextFrame(){
-  if(S.isPlaying){
+  if(S.isPlaying||(sceneHost&&sceneHost.isActive())){
     requestAnimationFrame(tick);
   }else{
     setTimeout(function(){requestAnimationFrame(tick)},PAUSED_TICK_INTERVAL_MS);
@@ -1500,6 +1559,7 @@ function applyFontScale(scale){
   if(activeMode&&typeof activeMode.setFontScale==='function'){
     try{activeMode.setFontScale(clamped)}catch(e){}
   }
+  if(sceneActive&&sceneHost)sceneHost.syncBorrowed();
   if(window.FoliaStyleWindow&&window.FoliaStyleWindow.onAppearanceChange){
     window.FoliaStyleWindow.onAppearanceChange();
   }
@@ -1518,9 +1578,108 @@ function applyVisualizerOpacity(opacity){
   window.FoliaTunings.setAppearance({visualizerOpacity:clamped});
   var host=document.getElementById('folia-mode-host');
   if(host)host.style.opacity=String(clamped);
+  // 场景里透明度作用于表面上的歌词实例（大厅画面不受影响，对齐上游 visualizerOpacity 语义）
+  if(sceneActive&&sceneHost)sceneHost.setLyricsOpacity(clamped);
   if(window.FoliaStyleWindow&&window.FoliaStyleWindow.onAppearanceChange){
     window.FoliaStyleWindow.onAppearanceChange();
   }
+}
+
+// ===== 场景宿主（第三类：与歌词模式/背景并列） =====
+// 适配器把 bridge 的播放页状态交给场景宿主；主实例的生命周期由 onSceneStatus 统一门控：
+//   running            → 主模式/背景销毁，场景接管（body.folia-scene-on）
+//   loading/idle/failed → 恢复用户原来的歌词样式+背景
+function sceneIsDaylight(){
+  var dual=window.FoliaDualTheme?window.FoliaDualTheme.getState():null;
+  return Boolean(dual&&dual.daylight);
+}
+function sceneGetProps(){
+  var appearance=window.FoliaTunings?window.FoliaTunings.getAppearance():null;
+  return{
+    seed:songKeyOf(),
+    songTitle:S.songTitle,songArtist:S.songArtist,songAlbum:S.songAlbum,
+    coverUrl:S.coverUrl,duration:S.durationMs/1000,
+    lines:S.adaptedLines,currentTime:effectiveLyricTimeMs()/1000,
+    paused:!S.isPlaying,
+    audioPower:S.rms,audioBands:buildAudioBands(),
+    beat:window.FoliaBeatFx?window.FoliaBeatFx.getImpact('beat'):0,
+    isDaylight:sceneIsDaylight(),
+    showText:true,
+    lyricsFontScale:appearance?appearance.fontScale:1
+  }
+}
+// 歌曲的一对亮暗主题（场景按自己画面挑一侧）；插件只有单侧当前主题，由 scene-theme 补齐
+function sceneGetSongThemes(){
+  var pair=window.FoliaSceneTheme.songThemePair(S.coverUrl);
+  return{shown:pair,incoming:pair}
+}
+function sceneGetMode(){
+  var appearance=window.FoliaTunings?window.FoliaTunings.getAppearance():null;
+  return{
+    id:currentAnimMode,
+    tuning:window.FoliaTunings?window.FoliaTunings.getModeTuning(currentAnimMode):undefined,
+    fontScale:appearance?appearance.fontScale:1
+  }
+}
+function sceneGetBackground(){
+  return{id:backgroundMode,config:buildBackgroundConfig(backgroundMode)}
+}
+// 表面歌词/背景实例的帧数据（与主模式同一形状；宿主按表面主题改 theme）
+function sceneBuildFrameState(dt){
+  return{
+    currentTime:effectiveLyricTimeMs()/1000,dt:dt,
+    currentLineIndex:S.lyricIndex,
+    lines:S.adaptedLines,theme:currentTheme,
+    audioPower:S.rms,audioBands:buildAudioBands(),
+    isPlaying:S.isPlaying,showText:true,
+    songTitle:S.songTitle,songArtist:S.songArtist,songAlbum:S.songAlbum,coverUrl:S.coverUrl
+  }
+}
+// 减少动态效果：显式开关优先；auto 时取动画强度 calm（语义相近）
+function sceneReducedMotion(){
+  var prefs=window.FoliaSceneTunings.getPrefs();
+  if(prefs.reducedMotion==='on')return true;
+  if(prefs.reducedMotion==='off')return false;
+  return currentIntensity==='calm';
+}
+function ensureMainRendering(){
+  if(!activeMode&&!switchingMode)switchToMode(currentAnimMode);
+  if(!activeBg)switchToBackground(backgroundMode);
+}
+function onSceneStatus(status){
+  if(status==='running'){
+    sceneActive=true;
+    document.body.classList.add('folia-scene-on');
+    // 主实例让位：表面用的是 previewCreate 第二实例，主实例再渲染只会白占 GPU
+    window.FoliaRegistry.destroyActive();
+    activeMode=null;
+    window.FoliaBackgrounds.destroyActive();
+    activeBg=null;
+  }else{
+    sceneActive=false;
+    document.body.classList.remove('folia-scene-on');
+    ensureMainRendering();
+  }
+  // 样式窗口开着时同步场景页的状态提示与座位图
+  if(window.FoliaStyleWindow&&window.FoliaStyleWindow.onSceneChange){
+    window.FoliaStyleWindow.onSceneChange(status);
+  }
+}
+function initSceneHost(){
+  if(!window.FoliaSceneHost)return;
+  sceneHost=window.FoliaSceneHost.createSceneHost({
+    root:document.getElementById('folia-scene-root'),
+    getProps:sceneGetProps,
+    getSongThemes:sceneGetSongThemes,
+    getPageTheme:function(){return currentTheme},
+    getMode:sceneGetMode,
+    getBackground:sceneGetBackground,
+    getReducedMotion:sceneReducedMotion,
+    buildFrameState:sceneBuildFrameState,
+    onStatus:onSceneStatus
+  });
+  var saved=window.FoliaSceneTunings.getSceneId();
+  if(saved)sceneHost.setSceneId(saved);
 }
 
 // ===== 对样式设置窗口的桥接 API =====
@@ -1640,8 +1799,19 @@ window.FoliaBridge={
       if(idx>=0)frameListeners.splice(idx,1);
     };
   },
-  // 主页面模式暂停（窗口打开时暂停主页面渲染，GPU 让给预览舞台）
-  setMainModePaused:function(paused){ mainModePaused=Boolean(paused) },
+  // 主页面模式暂停（窗口打开时暂停主页面渲染，GPU 让给预览舞台）；场景帧一并暂停
+  setMainModePaused:function(paused){
+    mainModePaused=Boolean(paused);
+    if(sceneHost)sceneHost.setPaused(mainModePaused);
+  },
+  // 场景（第三类：与歌词模式/背景并列）：选中即持久化（样式窗口的卡片高亮与重开恢复都读这里）
+  getSceneId:function(){ return sceneHost?sceneHost.getSceneId():null },
+  getSceneStatus:function(){ return sceneHost?sceneHost.getStatus():'idle' },
+  setSceneId:function(id){
+    var resolved=id?window.FoliaSceneRegistry.resolveId(id):null;
+    try{ window.FoliaSceneTunings.setSceneId(resolved) }catch(e){}
+    return sceneHost?sceneHost.setSceneId(resolved):Promise.resolve()
+  },
   // 「显示副歌词」开关变化（样式窗口「字幕」页）：通知当前模式（町景 NEXT 全息面板显隐）
   onSubtitleEnabledChange:function(enabled){
     if(activeMode&&activeMode.setSubtitleEnabled){
@@ -1669,6 +1839,8 @@ applyLyricFontWeight();
 // 挂载初始模式与背景（vendor 与脚本由注册表按需懒加载；switchToMode 携带保存的 tuning 与字号）
 switchToMode(currentAnimMode);
 switchToBackground(backgroundMode);
+// 恢复上次选的场景（有的话；没选时保持普通播放页）
+initSceneHost();
 // 旧背景兼容层初始显隐（geo-layer 恒隐藏）
 updateLegacyLayers();
 // 样式设置窗口入口（设置子页顶部入口按钮，窗口模块未加载时不可用）

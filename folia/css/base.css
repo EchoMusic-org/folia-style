@@ -667,3 +667,17 @@ body.folia-mac-platform .close-overlay-btn{left:80px}
 }
 .settings-btn:hover{background:#fff;transform:scale(1.05)}
 .settings-btn svg{width:22px;height:22px;display:block;stroke:currentColor;fill:none;stroke-width:2.5}
+
+/* ===== 场景（第三类：与歌词模式/背景并列） ===== */
+/* 场景根只在 body.folia-scene-on（场景 running）时显示；加载中/失败时由原歌词样式顶上 */
+#folia-scene-root{display:none}
+body.folia-scene-on #folia-scene-root{display:block}
+body.folia-scene-on #folia-bg-host,
+body.folia-scene-on #folia-mode-host,
+body.folia-scene-on #geo-layer,
+body.folia-scene-on .center-glow,
+body.folia-scene-on #blur-bg-layer,
+body.folia-scene-on #lyrics-layer,
+body.folia-scene-on #subtitle-bar{display:none!important}
+/* 场景里的表面盒子：每帧由 scene-host 写宽度/高度/transform（transform-origin 必须是 0 0） */
+.folia-scene-surface{pointer-events:auto}

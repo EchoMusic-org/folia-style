@@ -195,6 +195,7 @@
   var TAB_DEFS = [
     { id: 'visualizer', label: '动画' },
     { id: 'background', label: '背景' },
+    { id: 'scene', label: '场景' },
     { id: 'common', label: '字体' },
     { id: 'subtitle', label: '字幕' },
     { id: 'global', label: '全局' }
@@ -621,6 +622,11 @@
       tunings().setAppearance({
         subtitle: { enabled: true, opacity: 0.6, background: true, upcomingBlur: true, fontScale: 1 }
       })
+      renderTab()
+    } else if (state.tab === 'scene') {
+      // 场景页的「默认」= 清除当前所选场景的设置（场景选择本身保留）
+      var sceneId = window.FoliaSceneTunings.getSceneId()
+      if (sceneId) window.FoliaSceneTunings.resetScene(sceneId)
       renderTab()
     }
   }
@@ -1405,9 +1411,21 @@
   var TAB_RENDERERS = {
     visualizer: renderVisualizerTab,
     background: renderBackgroundTab,
+    scene: renderSceneTab,
     common: renderCommonTab,
     subtitle: renderSubtitleTab,
     global: renderGlobalTab
+  }
+
+  // ===== 场景页（第三类：与歌词模式/背景并列） =====
+  // 选择、画质、场景设置表、座位图与通用偏好全在 scene-settings-panel.js；
+  // 场景不在样式窗口里实时预览（宿主只认播放页；与上游一致）。
+  function renderSceneTab(colBody) {
+    if (!window.FoliaSceneSettingsPanel) {
+      colBody.appendChild(Kit.el('div', 'fsw-empty-hint', '场景面板未加载'))
+      return
+    }
+    window.FoliaSceneSettingsPanel.render(colBody)
   }
 
   // ===== 主题变量 =====
@@ -1510,6 +1528,11 @@
     onAppearanceChange: function () {
       if (!state.open) return
       if (state.tab === 'common') renderTab()
+    },
+    // 场景状态变化（bridge onSceneStatus 触发）：场景页刷新状态提示与座位图
+    onSceneChange: function () {
+      if (!state.open) return
+      if (state.tab === 'scene') renderTab()
     },
     // 主题来源/深浅色/主题内容变化（bridge refreshTheme 触发）：舞台换主题 + 界面变量同步
     onThemeSourceChange: function () {
