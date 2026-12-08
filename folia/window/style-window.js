@@ -12,15 +12,11 @@
   // ===== 状态 =====
   var state = {
     open: false,
-    tab: 'visualizer',     // visualizer | background | common | subtitle | global
-    source: 'builtin',     // builtin | live
+    tab: 'visualizer',     // visualizer | background | scene | common | subtitle | global
     paused: false,
-    sampleId: 'default'
+    sampleId: 'default'    // 无播放时的预览歌词数据集
   }
-  var stage = null             // FoliaSampleStage 实例（未播放时的示例预览）
-  var stageMode = 'sample'     // 舞台模式：sample（未播放，样例预览数据）| mirror（播放中，真实渲染等比缩放）
-  var bgPreview = null         // 舞台背景预览实例（FoliaBackgrounds.previewCreate）
-  var bgPreviewToken = 0
+  var mirrorActive = false     // 舞台是否已接上真实渲染镜像
   var draftTuning = null       // 动画页滑条 draft（完整 tuning 对象）
   var tabRefreshers = {}       // 各页 refresh 函数（外部状态变化时刷新控件）
 
@@ -40,18 +36,6 @@
       cur = cur[parts[i]]
     }
     cur[parts[parts.length - 1]] = value
-  }
-
-  // 舞台背景的 config 组装（与 bridge buildBackgroundConfig 同构，读窗口可见状态）
-  function bgPreviewConfig(mode) {
-    var st = getState()
-    if (mode === 'url') return bridge().getUrlBgConfig()
-    if (mode === 'transparent') return { windowBg: st.windowBgState, overlayOpacity: st.transparentOverlay }
-    if (mode === 'common') {
-      var common = tunings().getBgTuning('common')
-      return { useCoverColorBg: st.coverBlur, opacity: common.opacity, disableGeometricBackground: false, disableVignette: common.disableVignette }
-    }
-    return tunings().getBgTuning(mode)
   }
 
   // ===== DOM 构建（一次构建，open/close 显隐） =====
@@ -92,10 +76,7 @@
     stageCol.className = 'fsw-stage-col'
     var stageBox = document.createElement('div')
     stageBox.className = 'fsw-stage'
-    // 示例舞台（未播放时）：样例预览数据驱动的独立实例
-    var stageHost = document.createElement('div')
-    stageBox.appendChild(stageHost)
-    // 镜像舞台（播放中）：真实渲染层等比缩放（桥接按播放状态与场景状态决定内容）
+    // 舞台永远镜像真实渲染层（场景或歌词页）等比缩放；无播放时桥接只把歌词数据换成预览数据
     var mirrorHost = document.createElement('div')
     mirrorHost.className = 'fsw-mirror-host'
     stageBox.appendChild(mirrorHost)
@@ -153,7 +134,7 @@
 
     // 缓存引用
     root._refs = {
-      win: win, stageHost: stageHost, shelf: shelf, shelfCount: shelfCount,
+      win: win, shelf: shelf, shelfCount: shelfCount,
       tabs: tabs, colBody: colBody, resetBtn: resetBtn,
       mirrorHost: mirrorHost, pauseBtn: pauseBtn, stageBox: stageBox
     }
@@ -187,93 +168,9 @@
     { id: 'global', label: '全局' }
   ]
 
-  // ===== 舞台 =====
-  function stageGetState() {
-    var st = getState()
-    return {
-      theme: st.theme,
-      adaptedLines: st.adaptedLines,
-      appearance: st.appearance
-    }
-  }
-
-  function ensureStage() {
-    if (stage) return stage
-    stage = window.FoliaSampleStage.create({
-      host: root._refs.stageHost,
-      getState: stageGetState
-    })
-    stage.setFrameHook(function (frameState) {
-      tickBgPreview(frameState)
-    })
-    return stage
-  }
-
-  // ===== 舞台背景实例 =====
-  function rebuildBgPreview() {
-    if (!root || stageMode !== 'sample') return
-    var token = ++bgPreviewToken
-    if (bgPreview) {
-      try { bgPreview.destroy() } catch (e) { /* 忽略 */ }
-      bgPreview = null
-    }
-    var bgHost = root._refs.stageBox.querySelector('.fsw-bg-preview')
-    if (!bgHost) {
-      bgHost = document.createElement('div')
-      bgHost.className = 'fsw-bg-preview'
-      bgHost.style.cssText = 'position:absolute;inset:0;overflow:hidden;z-index:1'
-      root._refs.stageBox.insertBefore(bgHost, root._refs.stageBox.firstChild)
-    }
-    bgHost.innerHTML = ''
-    var mode = getState().backgroundMode
-    var st = getState()
-    window.FoliaBackgrounds.previewCreate(mode, bgHost, {
-      config: bgPreviewConfig(mode),
-      theme: st.theme,
-      coverUrl: st.coverUrl
-    }).then(function (preview) {
-      if (token !== bgPreviewToken || !state.open) {
-        preview.destroy()
-        return
-      }
-      bgPreview = preview
-      if (mode !== 'transparent') {
-        // 舞台背景压暗文字可读性（与主页面一致：模式层在背景之上）
-        bgHost.style.opacity = mode === 'url' ? '0.9' : '1'
-      }
-    }).catch(function (e) {
-      console.warn('[FoliaStyleWindow] 舞台背景创建失败', e)
-    })
-  }
-
-  function tickBgPreview(frameState) {
-    if (!bgPreview) return
-    try {
-      bgPreview.instance.tick({
-        audioPower: frameState.audioPower,
-        audioBands: frameState.audioBands,
-        isPlaying: frameState.isPlaying,
-        dt: frameState.dt,
-        coverUrl: frameState.coverUrl
-      })
-    } catch (e) { /* 背景帧异常不阻塞 */ }
-  }
-
-  function destroyBgPreview() {
-    bgPreviewToken += 1
-    if (bgPreview) {
-      try { bgPreview.destroy() } catch (e) { /* 忽略 */ }
-      bgPreview = null
-    }
-    if (root) {
-      var bgHost = root._refs.stageBox.querySelector('.fsw-bg-preview')
-      if (bgHost) bgHost.innerHTML = ''
-    }
-  }
-
-  // ===== 舞台模式（示例预览 / 真实渲染镜像） =====
-  // 播放中：不再用独立预览实例，把真实渲染层移进舞台做等比缩放（桥接 mirrorRealRendering）；
-  // 未播放（含暂停）：用样例预览数据（sample-stage 的 builtin 源），并暂停主页面渲染省 GPU。
+  // ===== 舞台（真实渲染镜像） =====
+  // 舞台永远显示真实渲染层（场景运行中为场景根，否则为背景层+模式层）的等比缩放镜像；
+  // 无播放（含暂停）时由 bridge 把歌词数据换成示例预览数据，渲染实例始终是真实那一套。
   function updatePauseButton() {
     var btn = root && root._refs.pauseBtn
     if (!btn) return
@@ -284,53 +181,30 @@
   }
 
   function applyPause() {
-    if (stageMode === 'mirror') bridge().setMainModePaused(state.paused)
-    else if (stage) stage.setPaused(state.paused)
+    // 暂停即冻结真实渲染（bridge 帧循环停摆，示例时钟也不推进）
+    bridge().setMainModePaused(state.paused)
     updatePauseButton()
   }
 
-  function applyStageMode() {
+  // 无播放（含暂停）时启用预览歌词数据：只换数据源，真实渲染与 S 都不动
+  function syncPreviewData() {
     if (!state.open) return
-    if (getState().isPlaying) enterMirror()
-    else enterSample()
+    bridge().setPreviewSample(state.sampleId)
+    bridge().setPreviewDataEnabled(!getState().isPlaying)
   }
 
   function enterMirror() {
-    if (stageMode === 'mirror') {
+    if (!state.open) return
+    if (!mirrorActive) {
+      mirrorActive = true
+      root._refs.mirrorHost.style.display = 'block'
+      bridge().mirrorRealRendering(root._refs.mirrorHost)
+    } else if (window.FoliaBridge.syncMirrorLayers) {
       // 已镜像：场景 running/回退可能换了层组成，交给桥接同步
-      if (window.FoliaBridge.syncMirrorLayers) window.FoliaBridge.syncMirrorLayers()
-      return
+      window.FoliaBridge.syncMirrorLayers()
     }
-    stageMode = 'mirror'
-    destroyBgPreview()
-    if (stage) {
-      try { stage.destroy() } catch (e) { /* 忽略 */ }
-      stage = null
-    }
-    root._refs.stageHost.style.display = 'none'
-    root._refs.mirrorHost.style.display = 'block'
-    // 镜像要真实渲染层持续出帧：暂停只由暂停按钮控制
     bridge().setMainModePaused(Boolean(state.paused))
-    bridge().mirrorRealRendering(root._refs.mirrorHost)
-    updatePauseButton()
-  }
-
-  function enterSample() {
-    if (stageMode === 'sample' && stage) {
-      updatePauseButton()
-      return
-    }
-    stageMode = 'sample'
-    bridge().unmirrorRealRendering()
-    root._refs.mirrorHost.style.display = 'none'
-    root._refs.stageHost.style.display = ''
-    bridge().setMainModePaused(true)
-    var st = getState()
-    ensureStage()
-    stage.setSource('builtin')
-    stage.setMode(st.animMode, tunings().getModeTuning(st.animMode))
-    stage.setPaused(state.paused)
-    rebuildBgPreview()
+    syncPreviewData()
     updatePauseButton()
   }
 
@@ -633,7 +507,6 @@
       var modeId = st.animMode
       tunings().resetModeTuning(modeId)
       draftTuning = null
-      if (stage) stage.setMode(modeId, tunings().getModeTuning(modeId))
       bridge().applyModeTuning(modeId, tunings().getModeTuning(modeId))
       renderTab()
     } else if (state.tab === 'background') {
@@ -648,15 +521,12 @@
         bridge().setTransparentFrost('off')
       }
       bridge().applyBgTuning(bgId, tunings().getBgTuning(bgId))
-      rebuildBgPreview()
       renderTab()
     } else if (state.tab === 'common') {
       var appearance = tunings().getAppearance()
       bridge().applyFontScale(1)
       bridge().applyFontWeight(0)
       bridge().applyVisualizerOpacity(1)
-      if (stage) stage.applyFontScale(1)
-      root._refs.stageHost.style.opacity = '1'
       renderTab()
     } else if (state.tab === 'subtitle') {
       tunings().setAppearance({
@@ -743,14 +613,11 @@
         var next = JSON.parse(JSON.stringify(current))
         setPath(next, key, value)
         draftTuning = next
-        var liveApplied = stage ? stage.applyTuningDraft(modeId, next) : bridge().applyModeTuningDraft(modeId, next)
+        var liveApplied = bridge().applyModeTuningDraft(modeId, next)
         if (commit) {
           var saved = tunings().setModeTuning(modeId, setPathPatch(key, value))
           draftTuning = saved
-          if (!liveApplied) {
-            // 模式不支持热更：松手后重建舞台预览（主页面由 applyModeTuning 内部处理）
-            if (stage) stage.setMode(modeId, saved)
-          }
+          // 不支持热更的模式由 applyModeTuning → 场景宿主整组重建表面实例
           bridge().applyModeTuning(modeId, saved)
         }
       }
@@ -1149,13 +1016,11 @@
           itemEl.addEventListener('click', function (e) {
             if (e.target === delBtn) return
             bridge().selectUrlBgItem(item.id)
-            rebuildBgPreview()
             renderTab()
           })
           delBtn.addEventListener('click', function (e) {
             e.stopPropagation()
             bridge().removeUrlBgItem(item.id)
-            rebuildBgPreview()
             renderTab()
           })
           urlCard.appendChild(itemEl)
@@ -1200,7 +1065,6 @@
               tunings().setBgTuning('common', setPathPatch(key, value))
               commonDraft = tunings().getBgTuning('common')
               bridge().applyBgTuning('common', commonDraft)
-              rebuildBgPreview()
             }
           })
           colBody.appendChild(renderer.root)
@@ -1220,7 +1084,6 @@
             tunings().setBgTuning(bgId, setPathPatch(key, value))
             bgDraft = tunings().getBgTuning(bgId)
             bridge().applyBgTuning(bgId, bgDraft)
-            rebuildBgPreview()
           }
         })
         colBody.appendChild(renderer.root)
@@ -1246,24 +1109,23 @@
       value: state.sampleId,
       onChange: function (v) {
         state.sampleId = v
-        if (stage) stage.setSampleText(v)
+        bridge().setPreviewSample(v)
       }
     })
-    previewCard.appendChild(Kit.row('预览文本', sampleControl.root, { hint: '仅作用于示例舞台' }))
+    previewCard.appendChild(Kit.row('预览文本', sampleControl.root, { hint: '无播放时用这套示例歌词驱动真实渲染' }))
     colBody.appendChild(previewCard)
 
     colBody.appendChild(Kit.groupTitle('歌词字体'))
     var fontCard = Kit.el('div', 'fsw-card')
-    // 字号缩放（拖动实时作用于示例舞台，松手保存并应用到主页面）
+    // 字号缩放（拖动实时作用于真实渲染，松手保存并全局生效）
     var scaleControl = Kit.slider({
       min: 0.85, max: 1.4, step: 0.05,
       value: appearance.fontScale,
       onDraft: function (v) {
-        if (stage) stage.applyFontScale(v)
+        bridge().applyFontScaleDraft(v)
       },
       onCommit: function (v) {
         bridge().applyFontScale(v)
-        if (stage) stage.applyFontScale(v)
       }
     })
     fontCard.appendChild(Kit.row('字号缩放', scaleControl.root))
@@ -1298,11 +1160,10 @@
       min: 0.2, max: 1, step: 0.05,
       value: appearance.visualizerOpacity,
       onDraft: function (v) {
-        if (stage) root._refs.stageHost.style.opacity = String(v)
+        bridge().applyVisualizerOpacityDraft(v)
       },
       onCommit: function (v) {
         bridge().applyVisualizerOpacity(v)
-        if (stage) root._refs.stageHost.style.opacity = String(v)
       }
     })
     visualCard.appendChild(Kit.row('整体透明度', opacityControl.root))
@@ -1319,9 +1180,8 @@
       value: subtitle.enabled,
       onChange: function (v) {
         tunings().setAppearance({ subtitle: Object.assign({}, subtitle, { enabled: v }) })
-        // 通知当前模式（町景的 NEXT 全息面板随此开关显隐）：主页面实例与预览舞台实例都要跟上
+        // 通知当前模式（町景的 NEXT 全息面板随此开关显隐）：主页面实例与场景表面实例都跟上
         bridge().onSubtitleEnabledChange(v)
-        if (stage) stage.setSubtitleEnabled(v)
         renderTab()
       }
     })
@@ -1506,35 +1366,25 @@
     if (!root) buildDom()
     state.open = true
     state.tab = 'visualizer'
-    state.source = 'builtin'
     state.paused = false
-    stageMode = 'sample'
-    if (stage) {
-      stage.destroy()
-      stage = null
-    }
+    mirrorActive = false
     root.style.display = 'flex'
     syncThemeVars()
     renderShelf()
-    // 舞台：播放中镜像真实渲染（等比缩放）；未播放用示例预览数据
-    applyStageMode()
+    // 舞台永远是真实渲染的等比缩放镜像；无播放（含暂停）时只把歌词数据换成预览数据
+    enterMirror()
     switchTab('visualizer')
   }
 
   function close() {
     if (!state.open) return
     state.open = false
+    bridge().setPreviewDataEnabled(false)
     bridge().unmirrorRealRendering()
     bridge().setMainModePaused(false)
-    destroyBgPreview()
-    if (stage) {
-      stage.destroy()
-      stage = null
-    }
-    stageMode = 'sample'
+    mirrorActive = false
     if (root) {
       root._refs.mirrorHost.style.display = 'none'
-      root._refs.stageHost.style.display = ''
       root.style.display = 'none'
     }
   }
@@ -1548,12 +1398,9 @@
       if (!state.open) return
       refreshShelfActive()
       if (state.tab === 'visualizer') renderTab()
-      var st = getState()
-      if (stage) stage.setMode(st.animMode, tunings().getModeTuning(st.animMode))
     },
     onBackgroundChange: function () {
       if (!state.open) return
-      rebuildBgPreview()
       if (state.tab === 'background') renderTab()
     },
     onCoverBlurChange: function () {
@@ -1572,24 +1419,22 @@
       if (!state.open) return
       if (state.tab === 'common') renderTab()
     },
-    // 场景状态变化（bridge onSceneStatus 触发）：场景页刷新；镜像模式下同步镜像的层组成
+    // 场景状态变化（bridge onSceneStatus 触发）：场景页刷新；镜像中同步镜像的层组成
     onSceneChange: function () {
       if (!state.open) return
-      if (stageMode === 'mirror' && window.FoliaBridge.syncMirrorLayers) window.FoliaBridge.syncMirrorLayers()
+      if (mirrorActive && window.FoliaBridge.syncMirrorLayers) window.FoliaBridge.syncMirrorLayers()
       if (state.tab === 'scene') renderTab()
     },
-    // 播放状态翻转（bridge 在 is_playing 变化时通知）：镜像 ↔ 示例预览自动切换
+    // 播放状态翻转（bridge 在 is_playing 变化时通知）：只切换歌词数据源（真实渲染镜像不变）
     onPlaybackStateChange: function () {
       if (!state.open) return
-      applyStageMode()
+      syncPreviewData()
+      updatePauseButton()
     },
-    // 主题来源/深浅色/主题内容变化（bridge refreshTheme 触发）：舞台换主题 + 界面变量同步
+    // 主题来源/深浅色/主题内容变化（bridge refreshTheme 触发）：界面变量与样式架同步（真实渲染由 bridge 广播）
     onThemeSourceChange: function () {
       if (!state.open) return
       syncThemeVars()
-      var st = getState()
-      if (stage && st.theme) stage.setTheme(st.theme)
-      rebuildBgPreview()
       thumbCache = {}
       renderShelf()
       if (state.tab === 'global' || state.tab === 'common') renderTab()

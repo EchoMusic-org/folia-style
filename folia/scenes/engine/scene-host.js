@@ -441,6 +441,16 @@
       }
     }
 
+    /** 字号缩放的草稿热更（样式窗口滑条拖动中用）。 */
+    function setFontScale(value) {
+      var instances = collectModeInstances()
+      for (var i = 0; i < instances.length; i += 1) {
+        if (typeof instances[i].setFontScale === 'function') {
+          try { instances[i].setFontScale(value) } catch (e) { /* 忽略 */ }
+        }
+      }
+    }
+
     function frameFor(item, base) {
       if (item.theme === base.theme) return base
       var frame = item.frame || (item.frame = {})
@@ -769,6 +779,7 @@
       applyTuning: applyTuning,
       applyTuningDraft: applyTuningDraft,
       setSubtitleEnabled: setSubtitleEnabled,
+      setFontScale: setFontScale,
       /** 表面歌词实例的整体透明度（对应主页面 visualizerOpacity；不影响大厅画面）。 */
       setLyricsOpacity: function (value) {
         var opacity = Math.min(1, Math.max(0, Number(value) || 1))

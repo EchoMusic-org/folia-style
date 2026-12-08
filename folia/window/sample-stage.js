@@ -283,5 +283,5 @@
     }
   }
 
-  window.FoliaSampleStage = { create: create, SAMPLE_SETS: SAMPLE_SETS }
+  window.FoliaSampleStage = { create: create, SAMPLE_SETS: SAMPLE_SETS, fakeAudio: fakeAudio }
 })()

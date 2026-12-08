@@ -1495,21 +1495,32 @@ function tick(now){
       timeCurrentEl.textContent=formatTime(localT);
     }
   }
+  // 预览歌词数据：样式窗口打开且无播放时推进示例时钟（暂停按钮冻结时不推进）
+  if(previewData&&!mainModePaused)previewData.time=(previewData.time+dt)%previewData.loopSec;
+  var previewFrame=previewData?previewSampleFrame():null;
+  // 有效歌词数据：预览中 = 示例歌词（真实渲染只换数据，不换渲染）；否则 = 真实歌词
+  var effectiveLines=previewData?previewData.lines:S.adaptedLines;
+  var effectiveTime=previewData?previewFrame.time:effectiveLyricTimeMs()/1000;
+  var effectivePlaying=previewData?true:S.isPlaying;
+  var effectivePower=previewData?previewFrame.audio.power:S.rms;
+  var effectiveBands=previewData?previewFrame.audio.bands:buildAudioBands();
+  var effectiveTitle=previewData?previewData.title:S.songTitle;
+  var effectiveArtist=previewData?previewData.artist:S.songArtist;
+  var effectiveAlbum=previewData?null:S.songAlbum;
   // 歌词行索引 + 模式帧驱动（矫正后的歌词时间，秒；renderEndTime 内视为活动行，对齐原版行为）
-  var lyricT=effectiveLyricTimeMs()/1000;
-  if(S.adaptedLines.length){
-    var newIdx=window.FoliaLyricsData.findLatestActiveLineIndex(S.adaptedLines,lyricT);
+  if(effectiveLines.length){
+    var newIdx=window.FoliaLyricsData.findLatestActiveLineIndex(effectiveLines,effectiveTime);
     if(newIdx!==S.lyricIndex)S.lyricIndex=newIdx;
     var frameState=null;
     // 样式设置窗口的实时预览源：窗口打开时每帧分发（节省起见仅在有人订阅时组装）
     if(frameListeners.length){
       frameState={
-        currentTime:lyricT,dt:dt,
+        currentTime:effectiveTime,dt:dt,
         currentLineIndex:S.lyricIndex,
-        lines:S.adaptedLines,theme:currentTheme,
-        audioPower:S.rms,audioBands:buildAudioBands(),
-        isPlaying:S.isPlaying,showText:true,
-        songTitle:S.songTitle,songArtist:S.songArtist,songAlbum:S.songAlbum,coverUrl:S.coverUrl
+        lines:effectiveLines,theme:currentTheme,
+        audioPower:effectivePower,audioBands:effectiveBands,
+        isPlaying:effectivePlaying,showText:true,
+        songTitle:effectiveTitle,songArtist:effectiveArtist,songAlbum:effectiveAlbum,coverUrl:S.coverUrl
       };
       for(var li=0;li<frameListeners.length;li++){
         try{frameListeners[li](frameState)}catch(e){}
@@ -1519,12 +1530,12 @@ function tick(now){
     if(!mainModePaused&&!sceneActive&&activeMode&&activeMode.tick){
       if(!frameState){
         frameState={
-          currentTime:lyricT,dt:dt,
+          currentTime:effectiveTime,dt:dt,
           currentLineIndex:S.lyricIndex,
-          lines:S.adaptedLines,theme:currentTheme,
-          audioPower:S.rms,audioBands:buildAudioBands(),
-          isPlaying:S.isPlaying,showText:true,
-          songTitle:S.songTitle,songArtist:S.songArtist,songAlbum:S.songAlbum,coverUrl:S.coverUrl
+          lines:effectiveLines,theme:currentTheme,
+          audioPower:effectivePower,audioBands:effectiveBands,
+          isPlaying:effectivePlaying,showText:true,
+          songTitle:effectiveTitle,songArtist:effectiveArtist,songAlbum:effectiveAlbum,coverUrl:S.coverUrl
         };
       }
       try{activeMode.tick(frameState)}catch(e){console.error('[Folia] 模式 tick 异常',e)}
@@ -1536,9 +1547,9 @@ function tick(now){
   // 与模式 frameState 同款模块级单对象反复覆写（背景每帧现读属性、不跨帧快照引用），省每帧字面量分配
   var sharedBgFrame={audioPower:0,audioBands:sharedAudioBands,isPlaying:false,dt:0,coverUrl:null};
   if(!mainModePaused&&!sceneActive&&activeBg&&activeBg.tick){
-    sharedBgFrame.audioPower=S.rms;
-    sharedBgFrame.audioBands=buildAudioBands();
-    sharedBgFrame.isPlaying=S.isPlaying;
+    sharedBgFrame.audioPower=effectivePower;
+    sharedBgFrame.audioBands=effectiveBands;
+    sharedBgFrame.isPlaying=effectivePlaying;
     sharedBgFrame.dt=dt;
     sharedBgFrame.coverUrl=S.coverUrl;
     try{activeBg.tick(sharedBgFrame)}catch(e){}
@@ -1553,7 +1564,7 @@ function tick(now){
 // 场景 running 时例外：幕间/尘埃/颗粒需要连续帧，暂停也走 rAF。
 var PAUSED_TICK_INTERVAL_MS=90;
 function scheduleNextFrame(){
-  if(S.isPlaying||(sceneHost&&sceneHost.isActive())){
+  if(S.isPlaying||previewData||(sceneHost&&sceneHost.isActive())){
     requestAnimationFrame(tick);
   }else{
     setTimeout(function(){requestAnimationFrame(tick)},PAUSED_TICK_INTERVAL_MS);
@@ -1598,12 +1609,80 @@ function applyVisualizerOpacity(opacity){
 // 适配器把 bridge 的播放页状态交给场景宿主；主实例的生命周期由 onSceneStatus 统一门控：
 //   running            → 主模式/背景销毁，场景接管（body.folia-scene-on）
 //   loading/idle/failed → 恢复用户原来的歌词样式+背景
+// ===== 预览歌词数据（无播放/暂停时：真实渲染 + 示例歌词数据）=====
+// 样式窗口打开且没有音乐在放（暂停也算）时，不换渲染、只换数据：示例歌词走与真实歌词相同的
+// 适配管线（FoliaLyricsData.adaptLines），配合自走时钟与模拟音频驱动真实模式/场景。
+// S 保持原样，预览结束（播放恢复/关窗）后真实歌词原样恢复，不存在覆盖丢失。
+var previewData=null   // { lines(秒制), loopSec, time, title, artist, sampleId }
+var previewDataSampleId='default'
+
+function setPreviewSample(id){
+  var sets=window.FoliaSampleStage&&window.FoliaSampleStage.SAMPLE_SETS;
+  if(!sets)return
+  var resolved=sets[id]?id:'default'
+  previewDataSampleId=resolved
+  if(!previewData)return
+  var set=sets[resolved]||sets.default
+  var raw=set.lines||[]
+  var last=raw[raw.length-1]||{time_ms:0,duration_ms:0}
+  previewData={
+    lines:window.FoliaLyricsData.adaptLines(raw),
+    loopSec:Math.max(4,(last.time_ms+last.duration_ms+2000)/1000),
+    time:0,title:set.title,artist:set.artist,sampleId:resolved
+  }
+}
+
+function setPreviewDataEnabled(enabled){
+  if(!enabled){ previewData=null; return false }
+  if(previewData)return true
+  var sets=window.FoliaSampleStage&&window.FoliaSampleStage.SAMPLE_SETS;
+  if(!sets||!window.FoliaLyricsData)return false
+  var set=sets[previewDataSampleId]||sets.default
+  var raw=set.lines||[]
+  var last=raw[raw.length-1]||{time_ms:0,duration_ms:0}
+  previewData={
+    lines:window.FoliaLyricsData.adaptLines(raw),
+    loopSec:Math.max(4,(last.time_ms+last.duration_ms+2000)/1000),
+    time:0,title:set.title,artist:set.artist,sampleId:previewDataSampleId
+  }
+  return true
+}
+
+// 当前示例帧：时间 + 活动行 + 模拟音频（与示例舞台同一套 fakeAudio）
+function previewSampleFrame(){
+  var time=previewData.time
+  var audio=window.FoliaSampleStage&&window.FoliaSampleStage.fakeAudio
+    ?window.FoliaSampleStage.fakeAudio(time)
+    :{power:0,bands:{bass:0,lowMid:0,mid:0,vocal:0,treble:0}}
+  return{
+    time:time,
+    index:window.FoliaLyricsData.findLatestActiveLineIndex(previewData.lines,time),
+    audio:audio
+  }
+}
+
 function sceneIsDaylight(){
   var dual=window.FoliaDualTheme?window.FoliaDualTheme.getState():null;
   return Boolean(dual&&dual.daylight);
 }
 function sceneGetProps(){
   var appearance=window.FoliaTunings?window.FoliaTunings.getAppearance():null;
+  // 样式窗口在无播放（含暂停）时用示例歌词数据演真实渲染：只换数据，不碰 S
+  if(previewData){
+    var previewFrame=previewSampleFrame();
+    return{
+      seed:'folia-preview',
+      songTitle:previewData.title,songArtist:previewData.artist,songAlbum:null,
+      coverUrl:S.coverUrl,duration:previewData.loopSec,
+      lines:previewData.lines,currentTime:previewFrame.time,
+      paused:false,
+      audioPower:previewFrame.audio.power,audioBands:previewFrame.audio.bands,
+      beat:0,
+      isDaylight:sceneIsDaylight(),
+      showText:true,
+      lyricsFontScale:appearance?appearance.fontScale:1
+    }
+  }
   return{
     seed:songKeyOf(),
     songTitle:S.songTitle,songArtist:S.songArtist,songAlbum:S.songAlbum,
@@ -1635,6 +1714,17 @@ function sceneGetBackground(){
 }
 // 表面歌词/背景实例的帧数据（与主模式同一形状；宿主按表面主题改 theme）
 function sceneBuildFrameState(dt){
+  if(previewData){
+    var previewFrame=previewSampleFrame();
+    return{
+      currentTime:previewFrame.time,dt:dt,
+      currentLineIndex:previewFrame.index,
+      lines:previewData.lines,theme:currentTheme,
+      audioPower:previewFrame.audio.power,audioBands:previewFrame.audio.bands,
+      isPlaying:true,showText:true,
+      songTitle:previewData.title,songArtist:previewData.artist,songAlbum:null,coverUrl:S.coverUrl
+    }
+  }
   return{
     currentTime:effectiveLyricTimeMs()/1000,dt:dt,
     currentLineIndex:S.lyricIndex,
@@ -1919,6 +2009,21 @@ window.FoliaBridge={
   unmirrorRealRendering:function(){ unmirrorRealRendering() },
   syncMirrorLayers:function(){ syncMirrorLayers() },
   isMirroring:function(){ return Boolean(mirrorState) },
+  // 预览歌词数据（无播放/暂停时使用）：只换数据源，真实渲染与 S 都不动
+  setPreviewDataEnabled:function(enabled){ return setPreviewDataEnabled(Boolean(enabled)) },
+  setPreviewSample:function(id){ setPreviewSample(id) },
+  // 滑条草稿热更（不落盘）：字号与整体透明度直接作用到真实实例
+  applyFontScaleDraft:function(value){
+    var v=Math.min(1.4,Math.max(0.85,Number(value)||1));
+    if(sceneActive){ if(sceneHost)sceneHost.setFontScale(v); return }
+    if(activeMode&&typeof activeMode.setFontScale==='function'){try{activeMode.setFontScale(v)}catch(e){}}
+  },
+  applyVisualizerOpacityDraft:function(value){
+    var v=Math.min(1,Math.max(0.2,Number(value)||1));
+    if(sceneActive){ if(sceneHost)sceneHost.setLyricsOpacity(v); return }
+    var host=document.getElementById('folia-mode-host');
+    if(host)host.style.opacity=String(v);
+  },
   // 拖滑条时的草稿参数：不落盘、直接热更真实实例；不能热更时返回 false（松手提交时整组重建）
   applyModeTuningDraft:function(modeId,tuning){
     if(window.FoliaRegistry.resolveId(modeId)!==currentAnimMode)return false;
