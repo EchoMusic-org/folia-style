@@ -4,7 +4,7 @@
 //   - 漂移：各列按 32px/s 的金比例扰动速度交替上下缓慢滚动，悬停列暂停并抬升卡片；
 //   - 3D 相机：旋转 tilt/turn + 景深 depth + 视差，聚焦/收起时在 3D 漫游态与平面聚焦态之间平滑过渡；
 //   - 聚焦卡片：点击任一卡片放大到中心 560×560 方形并加宽所在列，聚焦当前曲目时承载歌词；
-//   - 手势：拖拽平移（带惯性甩动与视差转角）、滚轮/触控板缩放或平移、方向键平移、Home 重置、Esc 收起；
+//   - 手势：拖拽平移（带惯性甩动与视差转角）、滚轮/触控板缩放或平移、触屏双指缩放（以双指中点为锚并跟随平移）、方向键平移、Home 重置、Esc 收起；
 //   - 其余（顶部场景切换、搜索、详情面板/信息列、播放/收藏/加歌单按钮、封面取色排序）按需求不移植，
 //     曲目与封面数据由主程序队列提供，点击非当前卡片只会通过宿主播放命令切歌。
 (function () {
@@ -273,6 +273,8 @@
     var inPlacePan = null
     var inertia = null
     var drag = null
+    var touchPointers = new Map()
+    var pinch = null
     var suppressClickUntil = 0
     var lastActed = { key: '', at: 0 }
     var pendingFocusClick = null
@@ -1665,6 +1667,7 @@
     }
 
     function onCollagePointerMove(event) {
+      if (pinch) return
       if (drag && drag.moved) return
       var rect = collage.getBoundingClientRect()
       var px = event.clientX - rect.left
@@ -1688,28 +1691,126 @@
       markDirty()
     }
 
-    function onCollagePointerDown(event) {
-      if (event.button !== 0 || !event.isPrimary) return
-      try { collage.focus({ preventScroll: true }) } catch (e) { /* 忽略 */ }
+    function releasePointerCapture(pointerId) {
+      try {
+        if (collage.hasPointerCapture && collage.hasPointerCapture(pointerId)) collage.releasePointerCapture(pointerId)
+      } catch (e) { /* 忽略 */ }
+    }
+
+    function beginDrag(pointerId, clientX, clientY) {
       setHover(null, null)
       panTweenX = null
       panTweenY = null
       inertia = null
       drag = {
-        id: event.pointerId,
-        x: event.clientX,
-        y: event.clientY,
-        lastX: event.clientX,
-        lastY: event.clientY,
+        id: pointerId,
+        x: clientX,
+        y: clientY,
+        lastX: clientX,
+        lastY: clientY,
         moved: false,
         anchor: null,
-        samples: [{ x: event.clientX, y: event.clientY, at: performance.now() }]
+        samples: [{ x: clientX, y: clientY, at: performance.now() }]
       }
     }
 
+    // 取当前按下的前两根触摸指针（Map 保持按下顺序）
+    function firstTwoTouchIds() {
+      var ids = []
+      touchPointers.forEach(function (_point, pointerId) {
+        if (ids.length < 2) ids.push(pointerId)
+      })
+      return ids
+    }
+
+    // 进入双指捏合：终止单指拖拽/惯性/平移补间，以双指初始中点为世界锚点；
+    // 缩放过程中锚点跟随双指中点移动（等价于同时双指平移），聚焦锁定（panLock）时仍由聚焦卡片居中
+    function beginPinch() {
+      var ids = firstTwoTouchIds()
+      if (ids.length < 2) return
+      var a = touchPointers.get(ids[0])
+      var b = touchPointers.get(ids[1])
+      if (!a || !b) return
+      var now = nowMs()
+      cancelPendingFocusClick()
+      suppressClickUntil = performance.now() + 300
+      if (drag) {
+        releasePointerCapture(drag.id)
+        drag = null
+        collage.removeAttribute('data-dragging')
+      }
+      panTweenX = null
+      panTweenY = null
+      inertia = null
+      inPlacePan = null
+      parallax.hold()
+      setHover(null, null)
+      var rect = collage.getBoundingClientRect()
+      var midX = (a.x + b.x) / 2 - rect.left
+      var midY = (a.y + b.y) / 2 - rect.top
+      var dist = Math.hypot(b.x - a.x, b.y - a.y)
+      pinch = {
+        ids: ids,
+        lastDist: Math.max(1, dist),
+        zoom: Geo.sampleTween(zoomTween, now),
+        anchorWorld: lastCamera ? lastCamera.unproject({ x: midX, y: midY }) : null
+      }
+      markDirty()
+    }
+
+    function updatePinch() {
+      if (!pinch) return
+      var a = touchPointers.get(pinch.ids[0])
+      var b = touchPointers.get(pinch.ids[1])
+      if (!a || !b) return
+      var now = nowMs()
+      var rect = collage.getBoundingClientRect()
+      var midX = (a.x + b.x) / 2 - rect.left
+      var midY = (a.y + b.y) / 2 - rect.top
+      var dist = Math.hypot(b.x - a.x, b.y - a.y)
+      var ratio = dist / pinch.lastDist
+      pinch.lastDist = Math.max(1, dist)
+      var nextZoom = Geo.clamp(pinch.zoom * ratio, ZOOM_MIN, ZOOM_MAX)
+      pinch.zoom = nextZoom
+      zoomTween = Geo.retargetTween(zoomTween, nextZoom, now, 0)
+      if (pinch.anchorWorld && !panLock) {
+        var blend = Geo.sampleTween(morphTween, now)
+        var cam = buildCamera(now, blend, nextZoom)
+        var pan = cam.panForAnchor(pinch.anchorWorld, { x: midX, y: midY })
+        panX = pan.x
+        panY = pan.y
+      }
+      markDirty()
+    }
+
+    function onCollagePointerDown(event) {
+      if (event.pointerType === 'touch') {
+        touchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+        if (touchPointers.size >= 2) {
+          event.preventDefault()
+          if (!pinch) beginPinch()
+          return
+        }
+      } else if (event.button !== 0 || !event.isPrimary) {
+        return
+      }
+      try { collage.focus({ preventScroll: true }) } catch (e) { /* 忽略 */ }
+      beginDrag(event.pointerId, event.clientX, event.clientY)
+    }
+
     function onWindowPointerMove(event) {
+      if (event.pointerType === 'touch' && touchPointers.has(event.pointerId)) {
+        var contact = touchPointers.get(event.pointerId)
+        contact.x = event.clientX
+        contact.y = event.clientY
+        if (pinch) {
+          event.preventDefault()
+          updatePinch()
+          return
+        }
+      }
       if (!drag || event.pointerId !== drag.id) return
-      if (!(event.buttons & 1)) {
+      if (event.pointerType !== 'touch' && !(event.buttons & 1)) {
         finishDrag(event, false)
         return
       }
@@ -1757,9 +1858,7 @@
       if (!drag) return
       var current = drag
       drag = null
-      try {
-        if (collage.hasPointerCapture && collage.hasPointerCapture(current.id)) collage.releasePointerCapture(current.id)
-      } catch (e) { /* 忽略 */ }
+      releasePointerCapture(current.id)
       collage.removeAttribute('data-dragging')
       parallax.hold()
       if (current.moved) {
@@ -1793,12 +1892,53 @@
       if (!allowClick && event) suppressClickUntil = performance.now() + 300
     }
 
+    function handleTouchPointerEnd(event, allowClick) {
+      var id = event.pointerId
+      if (!touchPointers.has(id)) {
+        if (drag && drag.id === id) finishDrag(event, allowClick)
+        return
+      }
+      touchPointers.delete(id)
+      if (pinch) {
+        if (pinch.ids[0] !== id && pinch.ids[1] !== id) return
+        pinch = null
+        suppressClickUntil = performance.now() + 300
+        cancelPendingFocusClick()
+        parallax.hold()
+        if (touchPointers.size >= 2) {
+          beginPinch()
+          return
+        }
+        if (touchPointers.size === 1) {
+          // 双指之一抬起：剩余手指无缝接续为单指拖拽
+          var remainingId = null
+          touchPointers.forEach(function (_point, pointerId) { remainingId = pointerId })
+          var remaining = touchPointers.get(remainingId)
+          if (remaining) beginDrag(remainingId, remaining.x, remaining.y)
+          markDirty()
+          return
+        }
+        drag = null
+        markDirty()
+        return
+      }
+      if (drag && drag.id === id) finishDrag(event, allowClick)
+    }
+
     function onWindowPointerUp(event) {
+      if (event.pointerType === 'touch') {
+        handleTouchPointerEnd(event, true)
+        return
+      }
       if (!drag || event.pointerId !== drag.id) return
       finishDrag(event, true)
     }
 
     function onWindowPointerCancel(event) {
+      if (event.pointerType === 'touch') {
+        handleTouchPointerEnd(event, false)
+        return
+      }
       if (!drag || event.pointerId !== drag.id) return
       finishDrag(event, false)
     }
@@ -2004,7 +2144,7 @@
     }
     collage.addEventListener('pointermove', onCollagePointerMove)
     collage.addEventListener('pointerleave', onCollagePointerLeave)
-    collage.addEventListener('pointerdown', onCollagePointerDown)
+    collage.addEventListener('pointerdown', onCollagePointerDown, { passive: false })
     collage.addEventListener('click', onCollageClick)
     collage.addEventListener('dblclick', onCollageDblClick)
     collage.addEventListener('contextmenu', onCollageContextMenu)
@@ -2103,6 +2243,8 @@
       shadeFailed.clear()
       desiredList = []
       desiredKeys = new Set()
+      touchPointers.clear()
+      pinch = null
       if (resizeObserver) resizeObserver.disconnect()
       collage.removeEventListener('pointermove', onCollagePointerMove)
       collage.removeEventListener('pointerleave', onCollagePointerLeave)
