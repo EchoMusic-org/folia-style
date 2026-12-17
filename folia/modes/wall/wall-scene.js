@@ -1906,9 +1906,15 @@
         var py = event.clientY - rect.top
         var world = lastCamera ? lastCamera.unproject({ x: px, y: py }) : null
         if (lastCamera && world) {
-          var pan = lastCamera.panForAnchor(world, { x: px - deltaX, y: py - deltaY })
-          panX = pan.x
-          panY = pan.y
+          // lastCamera 只在每帧 tick 里刷新，一帧内可能连续到达多个 wheel 事件
+          // （触控板斜向滑动常拆成仅含 deltaX、仅含 deltaY 的交替事件）。
+          // 若直接把 panForAnchor 的绝对结果写回，后一个事件会以上一帧的 pan 为基准
+          // 覆盖前一个事件的位移，表现为一次只动一个方向的卡顿；
+          // 这里改为取相对位移并累加到当前 pan 上（平面平移下该位移与 pan 无关）
+          var from = lastCamera.panForAnchor(world, { x: px, y: py })
+          var to = lastCamera.panForAnchor(world, { x: px - deltaX, y: py - deltaY })
+          panX += to.x - from.x
+          panY += to.y - from.y
         } else {
           var scale = Math.max(0.01, (ROAMING_SCALE + (baseScale - ROAMING_SCALE) * Geo.sampleTween(morphTween, now)) *
             Geo.sampleTween(zoomTween, now) * tuning.cardScale)
