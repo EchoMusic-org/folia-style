@@ -198,15 +198,18 @@
       state.barT0 = t
       return
     }
-    var pos = ((t - state.barT0) / state.period) % BAR_BEATS
-    if (pos < 0.5) {
-      // 落在小节第一拍附近：把小节起点轻轻拉向这个峰（重音更可信）。
-      var k = Math.min(0.3, strength * 0.4)
-      state.barT0 += (t - state.barT0) * k
-    } else if (pos > BAR_BEATS - 0.5) {
-      var k2 = Math.min(0.3, strength * 0.4)
-      state.barT0 += ((t - BAR_BEATS * state.period) - state.barT0) * k2
-    }
+    // 相位按小节长度取模（0..4 拍）；只有贴近小节边界 ±0.5 拍内才对位。
+    var pos = (((t - state.barT0) / state.period) % BAR_BEATS + BAR_BEATS) % BAR_BEATS
+    // 距最近小节边界的带符号拍数：正 = 边界刚过（本拍稍晚），负 = 边界将至（本拍稍早）。
+    // 修正量只按这不到半拍的偏差缩放；直接用 (t - barT0) 会跨好几个小节乘上整段时长，
+    // 把精确对齐的小节起点每小节往前推 0.3×4 拍，几小节后重拍判定就全丢了。
+    var errorBeats
+    if (pos <= 0.5) errorBeats = pos
+    else if (pos >= BAR_BEATS - 0.5) errorBeats = pos - BAR_BEATS
+    else return
+    if (Math.abs(errorBeats) < 1e-6) return
+    var k = Math.min(0.3, strength * 0.4)
+    state.barT0 += errorBeats * state.period * k
   }
 
   function pushEvent(state, t, isDownbeat, impact, tone) {
@@ -401,19 +404,30 @@
     feed(frame)
   }
 
-  /** 换歌：清表重测。 */
+  /** 换歌：清表重测（与 seek 清表同口径，并把检测器全部状态回到初始值）。 */
   function resetForSong() {
     var det = shared._det
     det.history.length = 0
-    det.events.length = 0
-    det.hits.length = 0
-    det.publishedHits = null
-    det.ready = false
-    det.lastT = null
     det.lastLow = null
     det.lastHigh = null
+    // 必须重置上次击打时间：否则新歌时钟从 0 起、上一首的 lastKickAt/lastSnareAt 还在后面，
+    // 底鼓/军鼓的间隔门（centerT - lastKickAt >= KICK_MIN_GAP）会把新歌开头的拍全部吞掉，
+    // 换歌后节拍表和依赖它的效果（如调谐的「角色随拍」）会静默停摆到新歌时间追上旧时间为止。
+    det.lastKickAt = -Infinity
+    det.lastSnareAt = -Infinity
+    det.events.length = 0
+    det.hits.length = 0
+    det.hitsDirty = false
+    det.publishedHits = null
+    det.period = 0.5
     det.barT0 = 0
+    det.barPhase = 0
     det.beatCount = 0
+    det.ready = false
+    det.lastT = null
+    det.lastImpactLow = 0
+    det.lastImpactHigh = 0
+    det.eventIndex = 0
     shared._clock = createBeatFxClockState(det.events, det.trackScale)
   }
 
