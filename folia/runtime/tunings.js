@@ -1,6 +1,7 @@
 // 样式参数（tuning）数据层：schema 定义 + 读写 + 归一化 + 持久化。
 // schema 移植自 folia-major 各样式 tuning.ts / *SettingsPanel.tsx（键、默认值、范围、中文 label），
 // 仅收录插件实际消费的键（未消费的键开了无效，不列入；差异见各模式注释与插件 CLAUDE.md）。
+// 19 种模式 + 7 种背景。
 // 存储键：模式 folia-tuning-<modeId>、背景 folia-bgtuning-<bgId>、外观 folia-appearance、随机池 folia-randomPool。
 // 模式 create(tuning) / 背景 create(config) 经 resolveModeTuning / resolveBgTuning 得到完整归一化对象。
 (function () {
@@ -18,6 +19,35 @@
 
   // ===== 模式 schema =====
   var MODE_SCHEMAS = {
+    tune: {
+      label: '调谐',
+      groups: [
+        { title: '场景', keys: [
+          { key: 'scene', label: '场景', type: 'segmented', below: true,
+            hint: '「自动」按歌曲挑场景；选定一个以后每首歌都用它。',
+            options: [
+              { value: 'auto', label: '自动' }, { value: 'flight', label: '飞行' },
+              { value: 'hills', label: '山丘' }, { value: 'room', label: '屋里' }, { value: 'snow', label: '雪地' }
+            ], default: 'auto' },
+          { key: 'keywordColors', label: '关键字着色', type: 'switch',
+            hint: '主题里的关键字在歌词横幅上各用自己的颜色；关掉后和别的字一样是墨色。', default: true }
+        ]},
+        { title: '角色与场景装饰',
+          footer: '像素歌词用的是基于 Fusion Pixel Font 的子集（合并了 Ark Pixel、Galmuri、BoutiqueBitmap9x9），按 SIL Open Font License 1.1 授权。',
+          keys: [
+            { key: 'character', label: '角色', type: 'picture', columns: 4, below: true, options: [
+              { value: 'original', label: '原版', portrait: 'original' },
+              { value: 'chatgpt', label: 'ChatGPT', portrait: 'chatgpt' },
+              { value: 'claude', label: 'Claude', portrait: 'claude' },
+              { value: 'deepseek', label: 'DeepSeek', portrait: 'deepseek' },
+              { value: 'gemini', label: 'Gemini', portrait: 'gemini' },
+              { value: 'folia', label: 'Folia', portrait: 'folia' },
+              { value: 'kimi', label: 'Kimi', portrait: 'kimi' },
+              { value: 'glm', label: 'GLM', portrait: 'glm' }
+            ], default: 'original' }
+          ]}
+      ]
+    },
     classic: {
       label: '流光',
       groups: [

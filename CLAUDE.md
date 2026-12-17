@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 插件的作用是替换宿主内置的歌词页——当宿主 `player.isLyricViewOpen` 变为 true 时，本插件挂载一个全屏覆盖层，在其中用 `<iframe>` 加载 `folia/bridge.html`（独立的可视化前端），通过 `postMessage` 与宿主双向通信。
 
-歌词动画体系是 **folia-major（React 项目）18 种歌词可视化模式的原生 JS 一比一复刻**（另含其 6 种背景系统与封面取色主题，另有自研 transparent 透明背景）。歌词数据不用原版的解析管线，而是沿用本插件现有获取方式：宿主 Pinia lyric store → `index.js` 归一化毫秒行 → postMessage → iframe 内适配为原版 Line 结构（秒）。
+歌词动画体系是 **folia-major（React 项目）19 种歌词可视化模式的原生 JS 一比一复刻**（另含其 6 种背景系统与封面取色主题，另有自研 transparent 透明背景）。歌词数据不用原版的解析管线，而是沿用本插件现有获取方式：宿主 Pinia lyric store → `index.js` 归一化毫秒行 → postMessage → iframe 内适配为原版 Line 结构（秒）。
 
 没有构建、没有测试、没有 lint 配置。所有 JS 都是运行时直接由宿主/浏览器执行的源码——修改后直接由 EchoMusic 加载即可，不需要打包。
 
@@ -39,13 +39,14 @@ INTEGRATION.md           # bridge.html 接入规范（历史文档，集成已�
     sentence-layout.js     # 多行分句（标点/括号/西文块/CJK 空格分层切分，倾诉模式用）
     cjk-semantic-layout.js # CJK 语义布局单元 + 粘着标点（流光/云阶用）
     word-coloring.js       # 主题关键词上色（resolveWordColor/区间着色）
+    oklab.js               # OKLab/OKLCH 转换与 sRGB 色域拟合（调谐关键字可读性求解用）
     anim.js                # framer-motion 等价引擎（spring 物理采样 + WAAPI 关键帧/补间）
     theme.js               # 封面取色主题链路（extractColors → 调色板分析 → 明暗五色主题 + 对比度求解）
     lyrics-data.js         # 行数据适配（宿主毫秒行 → 原版 Line 秒制 + renderHints 推导 + 行索引查找）
-    tunings.js             # 样式参数数据层：18 模式 + 背景的 schema（键/label/范围/默认）+ 读写/归一化/持久化 + 外观（字体/字幕/透明度）+ 随机池
+    tunings.js             # 样式参数数据层：19 模式 + 背景的 schema（键/label/范围/默认）+ 读写/归一化/持久化 + 外观（字体/字幕/透明度）+ 随机池
     subtitle-overlay.js    # 共享底部字幕（翻译/罗马音 + 下一句预览；读取 folia-appearance.subtitle 设置）
-    registry.js            # 18 种模式注册表（id/label/文件清单/vendor 懒加载/旧 id 映射；switchMode 传 tuning，previewCreate 供舞台用；smaa 为可选 vendor，缺失/加载失败只降级 FXAA 不阻断模式）
-  modes/                 # 18 种模式；统一接口 create(tuning) → { id, mount, setTheme, setLines, setFontScale, [setTuning], tick(frameState), destroy }
+    registry.js            # 19 种模式注册表（id/label/文件清单/vendor 懒加载/旧 id 映射；switchMode 传 tuning，previewCreate 供舞台用；smaa 为可选 vendor，缺失/加载失败只降级 FXAA 不阻断模式）
+  modes/                 # 19 种模式；统一接口 create(tuning) → { id, mount, setTheme, setLines, setFontScale, [setTuning], tick(frameState), destroy }
     classic.js liuguang 已并入  # 流光（原版 classic，逐词弹性 + 双层发光，默认模式；tuning: wordSpacing）
     cadenza.js             # 心象（pretext 排版 + hero 强调 + 碰撞回避散落 + 指数平滑逐帧驱动；tuning: fontScale/widthRatio/motionAmount/glowIntensity 插件扩展）
     partita.js             # 云阶（分块 stagger + 引导线）
@@ -61,6 +62,7 @@ INTEGRATION.md           # bridge.html 接入规范（历史文档，集成已�
     pendolo-core.js + pendolo.js  # 时计（表盘弧形歌词 + 机芯 canvas）
     cappella.js            # 群唱（聊天弹幕 + 表情/头像图；新消息生效）
     still.js               # 静止（低占用静态三行；无调参项）
+    tune/ + tune.js        # 调谐（Pixi 网格着色器 + 位图字体像素歌词 + 像素小角色与桌宠小动作；18 文件 ~2600 行；自带 assets/tune/fusion-pixel-10px.fpx；tuning: character/scene/keywordColors 全程热更）
   backgrounds/           # 7 种背景系统（与模式同构的注册表 + 实例接口）
     background-registry.js # 背景注册表（transparent/common/latent/monet/nomand/sora/url）
     transparent.js         # 透明背景：不绘制内容，scrim 透出宿主窗口毛玻璃/透明材质（参照主程序歌词页 rgba(0,0,0,0.55)）；支持 setOverlayOpacity 滑块覆盖值（透明面板「背景透明度」，仅作用本插件 scrim）
@@ -78,7 +80,7 @@ INTEGRATION.md           # bridge.html 接入规范（历史文档，集成已�
     pretext.iife.js        # @chenglou/pretext 0.0.8（window.Pretext）— 心象/浮名/莫奈/时计/群唱/回环/商籁/凝彩
     paper-shaders.iife.js  # @paper-design/shaders core（window.PaperShaders）— latent/nomand 背景
     twgl-full.min.js       # twgl.js 7（window.twgl）— 星野背景
-  assets/                # 群唱模式表情/头像 PNG（cappella-emo/ cappella-avatar/）
+  assets/                # 群唱模式表情/头像 PNG（cappella-emo/ cappella-avatar/）、调谐像素字体（tune/fusion-pixel-10px.fpx）与授权（licenses/tune/）
 ```
 
 ## 模式接口与 frameState（改模式前必读）
@@ -90,7 +92,7 @@ INTEGRATION.md           # bridge.html 接入规范（历史文档，集成已�
 - 模式实例 `tick(frameState)` 每帧收到：`currentTime`（秒，含歌词矫正）、`dt`、`currentLineIndex`、`lines`（原版 Line 结构：`{startTime, endTime, words, fullText, translation, renderHints}`，秒制）、`theme`（五色 + animationIntensity）、`audioPower`（0~1）、`audioBands`（`{bass, lowMid, mid, vocal, treble}` 0~1；背景内部自行 ×255 还原原版值域）、`isPlaying`、`showText`、`songTitle/songArtist/songAlbum/coverUrl`。
 - 主循环行索引用 `FoliaLyricsData.findLatestActiveLineIndex`（renderEndTime 内视为活动行），与原版 `findLatestActiveLineIndex` 行为一致。
 - 主题：切歌时 `FoliaTheme.buildThemeFromCover(coverUrl)` 异步取色生成；默认主题为原版"午夜墨染"（#09090b/#f4f4f5/#f4f4f5/#71717a）。
-- 字体：模式内一律走 `window.foliaGetLyricFontFamily()`（bridge.html 由宿主 `echo-folia:appearance` 设置），判空回退 `theme.fontFamily || 'sans-serif'`；主歌词字重经 `window.foliaGetLyricFontWeight(fallback)`（样式设置窗口「字体」页全局覆盖，0=自动走模式内置字重；已接 classic/cadenza/partita/tilt/claddagh，其余样式按自身设计字重渲染）。
+- 字体：模式内一律走 `window.foliaGetLyricFontFamily()`（bridge.html 由宿主 `echo-folia:appearance` 设置），判空回退 `theme.fontFamily || 'sans-serif'`；主歌词字重经 `window.foliaGetLyricFontWeight(fallback)`（样式设置窗口「字体」页全局覆盖，0=自动走模式内置字重；已接 classic/cadenza/partita/tilt/claddagh，其余样式按自身设计字重渲染）。例外：调谐自带像素位图字体（`assets/tune/fusion-pixel-10px.fpx`，Fusion Pixel Font 子集，SIL OFL 1.1，授权在 `assets/licenses/tune/`），不读宿主歌词字体；字重取主题 `theme.fontWeight`（缺省 500）作为着色器笔画粗细。
 - 字号缩放经 `setFontScale`（全部模式消费），值来自 `folia-appearance.fontScale`。
 
 ## 宿主 API（`ctx`）实际使用面
@@ -144,14 +146,14 @@ iframe → 宿主（`bridge.html` 内 `parent.postMessage`）：
 - `window.FoliaBridge`：对样式设置窗口的桥接 API（状态快照 getState + 全部设置动作 setAnimMode/setIntensity/applyModeTuning/setBackgroundMode/applyBgTuning/setCoverBlur/透明接管/URL 背景增删选/字体三应用/歌词过滤/时间矫正/onFrame 实时帧订阅/setMainModePaused）。
 - 窗口（`window/style-window.js`）暴露 `window.FoliaStyleWindow = { open, close, isOpen, onModeChange, onBackgroundChange, onCoverBlurChange, onTransparentStateChange, onLyricSettingsChange, onAppearanceChange }`；bridge 状态变化时调用对应回调刷新窗口控件。窗口打开时 `setMainModePaused(true)` 暂停主页面模式/背景 tick（GPU 让给预览舞台），关闭恢复。
 - 时间轴：宿主 `position` 事件只在事件/心跳时发；iframe 用 `getLocalTimeMs()` 做本地外推，加上用户 `folia-timeOffset`（localStorage 存的歌词矫正秒数）得到 `effectiveLyricTimeMs()`——只影响歌词显示，绝不改真实播放进度。
-- 设置存储（localStorage）：`folia-animMode`（模式 id，旧 id 自动经 `FoliaRegistry.resolveId` 映射）、`folia-intensity`（calm/normal/chaotic）、`folia-backgroundMode`（7 种背景）、`folia-randomModePerSong`（每歌随机开关）、`folia-randomPool`（随机池模式 id 数组，空 = 全部）、`folia-tuning-<modeId>`（18 种模式样式参数 JSON，schema 与归一化在 `runtime/tunings.js`）、`folia-bgtuning-<bgId>`（背景参数 JSON：common 的 opacity/暗角 + latent/monet/nomand 全套）、`folia-appearance`（字体 tab + 字幕 tab：fontScale/fontWeight/visualizerOpacity/subtitle{enabled,opacity,background,upcomingBlur,fontScale}）、`folia-timeOffset`、`folia-lyricFilterEnabled/folia-lyricFilterRegex`、`folia-coverBlur`、`folia-urlBackgrounds`（url 背景列表 JSON）、`folia-transparentOpacity`（透明背景滑块覆盖值 0~100）、`folia-transparentFrost`（毛玻璃三段持久选择 off/foreground/always，null=跟随宿主）。滑块与三段均为歌词页专属偏好：进入歌词页自动应用（接管宿主），退出歌词页由宿主回写快照还原，不写主程序持久设置。
+- 设置存储（localStorage）：`folia-animMode`（模式 id，旧 id 自动经 `FoliaRegistry.resolveId` 映射）、`folia-intensity`（calm/normal/chaotic）、`folia-backgroundMode`（7 种背景）、`folia-randomModePerSong`（每歌随机开关）、`folia-randomPool`（随机池模式 id 数组，空 = 全部）、`folia-tuning-<modeId>`（19 种模式样式参数 JSON，schema 与归一化在 `runtime/tunings.js`）、`folia-bgtuning-<bgId>`（背景参数 JSON：common 的 opacity/暗角 + latent/monet/nomand 全套）、`folia-appearance`（字体 tab + 字幕 tab：fontScale/fontWeight/visualizerOpacity/subtitle{enabled,opacity,background,upcomingBlur,fontScale}）、`folia-timeOffset`、`folia-lyricFilterEnabled/folia-lyricFilterRegex`、`folia-coverBlur`、`folia-urlBackgrounds`（url 背景列表 JSON）、`folia-transparentOpacity`（透明背景滑块覆盖值 0~100）、`folia-transparentFrost`（毛玻璃三段持久选择 off/foreground/always，null=跟随宿主）。滑块与三段均为歌词页专属偏好：进入歌词页自动应用（接管宿主），退出歌词页由宿主回写快照还原，不写主程序持久设置。
 - 背景切换幂等（同 id 重复调用返回现有实例）；config 由 `buildBackgroundConfig(mode)` 组装（common 的 `useCoverColorBg` 跟随 `folia-coverBlur`，opacity/暗角来自 `folia-bgtuning-common`；latent/monet/nomand 整包来自 tuning；transparent/url 维持原专用通道）。背景参数变更经 `applyBgTuning` 销毁重建实例。
 
 新增模式的路径：按 `TRANSPILE_GUIDE.md` 写 `modes/xxx.js`（工厂 `window.FoliaModeXxx.create(tuning)`，tuning 接线见模式接口一节）→ `runtime/registry.js` 注册（大体量模式用模块数组）→ `runtime/tunings.js` 加 schema（无可调参数则不加，窗口显示"这个样式没有参数"）。样式架与设置列由 schema 驱动，无需改窗口代码。vendor 依赖（pixi/three/pretext）由注册表在加载模式前自动懒加载。
 
 ## 样式设置二级窗口（`folia/window/`）
 
-复刻上游 folia-major VisPlayground：StudioWindow 外壳（暗层 + 居中 1240×780，头部返回 + 标题）、左侧示例舞台（内置示例歌词/实时画面双源 + 暂停 + 舞台背景预览实例）、样式架（14 样式 + 随机，canvas 简化缩略图）、右侧 420px 设置列五页（动画/背景/字体/字幕/全局）。
+复刻上游 folia-major VisPlayground：StudioWindow 外壳（暗层 + 居中 1240×780，头部返回 + 标题）、左侧示例舞台（内置示例歌词/实时画面双源 + 暂停 + 舞台背景预览实例）、样式架（19 样式 + 随机，canvas 简化缩略图）、右侧 420px 设置列五页（动画/背景/字体/字幕/全局）。
 
 - **draft/commit 语义**：滑条 input 只更新 draft 并经 `setTuning` 热更舞台实例（实时反馈），change（松手）才写 localStorage 并应用到主页面；不支持热更的模式松手后重建舞台与主页面实例。网格/开关/分段即时 commit。
 - **缩略图**：活实例冻结快照（window/frozen-picture.js，复刻上游 preview/ 管线：真实模式实例挂与播放页等大的离屏舞台、poster 帧渲染、画好且静止后整棵 DOM 冻结克隆——canvas drawImage 拷贝 + 动画当前值写死内联，随即销毁实例并 loseContext 回收 WebGL 上下文）；全页串行做图 + LRU 32 缓存 + 两次空台降级回 canvas 简笔图（缓存 dataURL）；随主题变化缓存失效。
@@ -191,11 +193,20 @@ iframe → 宿主（`bridge.html` 内 `parent.postMessage`）：
 - **智能动感**：`metaphor.annihilation`「湮灭对撞」——对撞时刻吸到小节第一拍/最近一拍，平常每拍从对撞点放小环；接 `FoliaBeatFx` 实时频谱节拍。
 - **差异**：`useVisualizerSongCommit` 简化为「歌词签名 + 空词 2s 确认」；内部 rAF 改为 bridge tick 驱动；字体取 `foliaGetLyricFontFamily/Weight(300)`；透明背景时纸不画、画布带 alpha，背景模式切换会重建运行时；调试钩子 `window.__metaphorDebug` 仅在 `localStorage['folia-metaphor-debug']==='1'` 时挂载。上游播放页快捷操作（反相/转场）插件无对应 UI。
 
+## 调谐样式（tune）
+
+整只移植自 folia-major `src/components/visualizer/tune/`（18 文件 ~3600 行，PixiJS 8.20 网格着色器 + 位图字体）：
+- **画面**：终端字符格 RGBA8 的 30fps 场景网格（飞行/山丘/屋里/雪地四幕，`scene: 'auto'` 按歌 seed 选、固定选择跨歌保持，切幕 800ms 溶解），单个 Pixi 四边形 GLSL 着色器把网格 + 128×12 ASCII 字形图集画成像素画（浅纸自动压暗强调色、透明背景只画墨色像素）；歌词横幅是独立精灵层，每帧按小数位置平滑滑动（参与唱词轨道间距/晚到滑行/推挤），只解码本首歌用到的字形位图（`assets/tune/fusion-pixel-10px.fpx`，每两行位图并一个终端行，缺字用页面 sans-serif 逐字裁像素兜底）。
+- **小角色**：48×48 像素画（原版 + 7 个角色皮肤 chatgpt/claude/deepseek/gemini/folia/kimi/glm，`decorations` 场景点缀按角色强调色）；`mood.js` 情绪状态机按节拍/响度/重复句切换点头/踏步/跳/挥手/坐下，`pet.js` 桌宠小动作调度（31 种小动作 + 歌词关键字道具与语言匹配表，权重/冷却/角色偏好），`tricks.js` 姿势叠加、`props.js` 手持道具、`effects.js` 场景字符特效、`stage.js` 每幕行走剧本与四帧步态。角色随拍接 `FoliaBeatFx` 的 `tune.actorBeat`（智能动感关/未就绪时退回低音起音估拍）。
+- **设置**：`runtime/tunings.js` 的 `tune` schema——场景（自动/飞行/山丘/屋里/雪地 + 提示）、关键字着色开关（主题 `wordColors` 沿 OKLCH 明度轴求解 3:1 对比度，`runtime/oklab.js` + `theme-color-math` 的 OKLCH 求解）、角色（8 项 picture 卡片，`panel-kit` 扩展：`spec.columns` / `spec.below` 整行网格 / `spec.hint` / `group.footer` / 选项 `portrait` 画 160×100 静息帧像素肖像，脚本由 style-window 按需 `FoliaRegistry.loadScript` 懒载 portraits+actor）。`setTuning` 热更（character/scene/keywordColors 都走 runtime.refresh）。
+- **移植差异**：上游 Pixi ticker 自转 → bridge tick 驱动（暂停不进时钟、时间变化才重排渲染，对应上游 `app.stop()` + 暂停 refresh）；`useVisualizerSongCommit` 切歌提交门原样移植（decideSongCommit 三态 + 2s 纯音乐确认/8s 兜底，`FoliaModeTune.decideSongCommit` 可测）；主题五色/关键字色/音频 0~1→×255 换算；`transparent` 取 `FoliaBridge.getState().backgroundMode==='transparent'`（预览恒 false）；`reserveTop`/和声行恒 0（插件无和声层）；上游 `TuneSettingsPanel` 的字型主页链接改写为分组脚注版权文字；运行时创建/帧异常指数退避自愈重建并显示当前句兜底文字；共享副字幕走 `FoliaSubtitleOverlay`。
+- **字体授权**：`assets/tune/fusion-pixel-10px.fpx` 为 Fusion Pixel Font 10px 子集（合并 Ark Pixel、Galmuri、BoutiqueBitmap9x9），SIL OFL 1.1，授权全文在 `assets/licenses/tune/`（随包发布）。
+
 ## 智能动感（beatFx）
 
 - **数据源**：主程序 `ctx.audio.spectrum.subscribe`（Rust 引擎旁路 FFT，宿主 index.js 已订阅并 postMessage 转发 `echo-folia:spectrum` 帧）→ iframe `FoliaBeatFx.feedFrame` 实时检测：低频谱通量 → 底鼓、中高频 → 军鼓；拍周期取底鼓间隔中位数、小节相位由重音对齐；事件增量进表，seek（倒退/大跳）清表重测。宿主订阅参数调优：smoothing 0.82→0.6（利于通量检测）、关闭 waveform（省带宽）。
 - **节拍时钟**：上游 `services/beatFx/clock.ts` 直移植——按"听到的时间"走事件表，双包络（轻拍 160ms/重拍 200ms 衰减）、rotationSign 每拍翻转、fired 计数；seek 只重定位不爆发。
-- **开关与效果**：模式 `folia-smartBeat`（off/on，默认 off）；各效果 `{on, strength 0..2}` 存 `folia-beatEffects`。效果清单（`FoliaBeatFx.BEAT_EFFECT_DEFS`）：町景 霓虹随拍/鼓点涟漪/大屏闪拍、花火 随拍开花/随拍推镜、雾笺 疏雨轻车/舞潮踏拍。样式窗口「全局」页开关总控，「动画」页每样式效果行（开关+强度滑条）。关闭时各模式自动回退固定节拍（町景 simulatedBeat）或常态。
+- **开关与效果**：模式 `folia-smartBeat`（off/on，默认 off）；各效果 `{on, strength 0..2}` 存 `folia-beatEffects`。效果清单（`FoliaBeatFx.BEAT_EFFECT_DEFS`）：町景 霓虹随拍/鼓点涟漪/大屏闪拍、花火 随拍开花/随拍推镜、雾笺 疏雨轻车/舞潮踏拍、隐喻 湮灭对撞、调谐 角色随拍。样式窗口「全局」页开关总控，「动画」页每样式效果行（开关+强度滑条）。关闭时各模式自动回退固定节拍（町景 simulatedBeat）或常态。
 - **上游差异**：上游用 beat_this（WebGPU 离线整曲节拍表）+ HTDemucs 鼓轨分离 + 人声包络；插件以实时频谱检测等价替代（整表确定性、seek 复现性弱于离线表，但拖动/暂停语义一致）。
 
 ## 兼容与遗留

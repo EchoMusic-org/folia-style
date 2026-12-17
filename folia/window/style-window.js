@@ -249,7 +249,7 @@
       sonnet: { thin: true }, tempera: { blocks: true }, lumiere: { glow: true },
       hanabi: { burst: true }, nebbia: { fog: true }, machi: { frame: true },
       claddagh: { ring: true }, pendolo: { arc: true }, cappella: { dots: true },
-      diorama: { depth: true }, still: { flat: true }
+      diorama: { depth: true }, still: { flat: true }, tune: { pixel: true, arc: true }
     }
     var v = variants[modeId] || {}
     var fontStack = v.serif ? 'Georgia, "Noto Serif SC", serif' : '"PingFang SC", "Microsoft YaHei", sans-serif'
@@ -541,6 +541,22 @@
     }
   }
 
+  // 调谐（tune）角色肖像卡片需要角色绘制脚本（portraits + actor）；按需懒加载，加载完重画设置页
+  var tunePortraitPromise = null
+  function ensureTunePortraitArt() {
+    if (window.FoliaTunePainting) return Promise.resolve()
+    if (tunePortraitPromise) return tunePortraitPromise
+    var reg = window.FoliaRegistry
+    if (!reg || !reg.loadScript) return Promise.resolve()
+    tunePortraitPromise = reg.loadScript('modes/tune/tune-portraits.js')
+      .then(function () { return reg.loadScript('modes/tune/tune-actor.js') })
+      .catch(function (e) {
+        tunePortraitPromise = null
+        console.warn('[FoliaStyleWindow] 调谐角色肖像脚本加载失败', e)
+      })
+    return tunePortraitPromise
+  }
+
   // ===== 动画页 =====
   function renderVisualizerTab(colBody) {
     var st = getState()
@@ -603,6 +619,12 @@
       return
     }
     draftTuning = tunings().getModeTuning(modeId)
+    // 调谐：先把角色肖像绘制脚本载入；载入完成后若还在看调谐设置就重画一次让卡片出肖像
+    if (modeId === 'tune' && !window.FoliaTunePainting) {
+      ensureTunePortraitArt().then(function () {
+        if (root && state.tab === 'visualizer' && getState().animMode === 'tune') renderTab()
+      })
+    }
     var renderer = Kit.renderSchema(schema, {
       get: function () {
         return draftTuning || tunings().getModeTuning(modeId)

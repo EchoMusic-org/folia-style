@@ -1,5 +1,5 @@
 // 模式注册表：替代 bridge.html 中硬编码的 modeMap，对齐 folia-major 的 visualizer registry。
-// 18 种歌词动画模式；旧 localStorage id 自动映射到新 id。
+// 19 种歌词动画模式；旧 localStorage id 自动映射到新 id。
 // 每个模式暴露统一生命周期：
 //   create(tuning) → { id, mount, setTheme, setLines, tick, destroy, [setFontScale], [setTuning] }
 // create(tuning)：tuning 为归一化后的样式参数对象（undefined 时模式用内置默认），由设置窗口调参传入。
@@ -23,9 +23,30 @@
     twgl: { file: 'vendor/twgl-full.min.js', globalCheck: function () { return window.twgl } }
   }
 
-  // 18 种模式定义（order 沿用原版 BUILTIN_VISUALIZER_MODES）
+  // 19 种模式定义（order 沿用原版 BUILTIN_VISUALIZER_MODES）
   // file 可为单个路径或路径数组（大体量模式按模块拆分，按数组顺序加载）
+  // 调谐（tune）为 Pixi 模式（移植自 folia-major tune/，order 5 排在最前）：网格着色器 + 位图歌词精灵 + 像素小角色
   var MODES = [
+    { id: 'tune', legacyIds: [], label: '调谐', file: [
+      'modes/tune/tune-grid.js',
+      'modes/tune/tune-mood.js',
+      'modes/tune/tune-pet.js',
+      'modes/tune/tune-stage.js',
+      'modes/tune/tune-landscape.js',
+      'modes/tune/tune-scenes.js',
+      'modes/tune/tune-decorations.js',
+      'modes/tune/tune-portraits.js',
+      'modes/tune/tune-actor.js',
+      'modes/tune/tune-props.js',
+      'modes/tune/tune-effects.js',
+      'modes/tune/tune-tricks.js',
+      'modes/tune/tune-keywords.js',
+      'modes/tune/tune-lyrics.js',
+      'modes/tune/tune-lyric-layer.js',
+      'modes/tune/tune-display.js',
+      'modes/tune/tune-runtime.js',
+      'modes/tune.js'
+    ], globalName: 'FoliaModeTune', vendor: ['pixi'], order: 5, majorId: 'tune' },
     // 商籁为大体量模式，拆分为 sonnet/ 目录下多个模块文件，按数组顺序加载
     // （core → program → 版式 → 滤镜 → 装饰 → MG 变体 → 文本 → 场景 → 运行时 → 入口）
     { id: 'sonnet', legacyIds: [], label: '商籁', file: [

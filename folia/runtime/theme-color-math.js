@@ -151,6 +151,48 @@
     return bestColor
   }
 
+  // ===== OKLCH 感知明度求解（调谐的关键字配色可读性用；依赖 runtime/oklab.js） =====
+  function oklabModule() { return window.FoliaOklab }
+
+  function hexToOklch(color) {
+    var parsed = parseThemeColor(color)
+    var ok = oklabModule()
+    return parsed && ok ? ok.srgbToOklch(parsed) : null
+  }
+
+  /** 两个主题色在 OKLab 里的感知距离（ΔE）；任一解析失败返回 Infinity。 */
+  function getOklabDistance(from, to) {
+    var start = parseThemeColor(from)
+    var end = parseThemeColor(to)
+    var ok = oklabModule()
+    return start && end && ok ? ok.oklabDistance(ok.srgbToOklab(start), ok.srgbToOklab(end)) : Infinity
+  }
+
+  /** OKLCH 颜色转十六进制；sRGB 显示不出的彩度会被降低（明度与色相保留）。 */
+  function oklchToHex(color) {
+    var ok = oklabModule()
+    return rgbToHex(ok.oklabToSrgb(ok.oklchToOklab(ok.fitOklchToSrgb(color))))
+  }
+
+  // adjustLightnessForContrast 的 OKLCH 版本：沿感知明度轴远离背景，每一步重新拟合 sRGB 彩度，
+  // 所以浅色纸张上被压深以达对比度的黄色仍保持同一色相与力度，不会滑成橄榄色。
+  function adjustOklchLightnessForContrast(color, background, minRatio, step, maxSteps) {
+    var increment = typeof step === 'number' ? step : 0.01
+    var limit = typeof maxSteps === 'number' ? maxSteps : 100
+    var direction = getRelativeLuminance(background) > 0.35 ? -1 : 1
+    var bestColor = oklchToHex(color)
+    var bestRatio = getContrastRatio(bestColor, background)
+    for (var index = 0; index <= limit; index += 1) {
+      var lightness = clamp01(color.L + direction * increment * index)
+      var candidate = oklchToHex({ L: lightness, C: color.C, h: color.h })
+      var ratio = getContrastRatio(candidate, background)
+      if (ratio > bestRatio) { bestRatio = ratio; bestColor = candidate }
+      if (ratio >= minRatio) return candidate
+      if (index > 0 && (lightness === 0 || lightness === 1)) break
+    }
+    return bestColor
+  }
+
   window.FoliaThemeColorMath = {
     clamp01: clamp01,
     normalizeHue: normalizeHue,
@@ -164,6 +206,10 @@
     getRelativeLuminance: getRelativeLuminance,
     getContrastRatio: getContrastRatio,
     getHueDistance: getHueDistance,
-    adjustLightnessForContrast: adjustLightnessForContrast
+    adjustLightnessForContrast: adjustLightnessForContrast,
+    hexToOklch: hexToOklch,
+    getOklabDistance: getOklabDistance,
+    oklchToHex: oklchToHex,
+    adjustOklchLightnessForContrast: adjustOklchLightnessForContrast
   }
 })()

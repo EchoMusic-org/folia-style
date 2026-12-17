@@ -373,7 +373,8 @@
     { id: 'hanabi.beatPulse', label: '随拍推镜', mode: 'hanabi', source: 'beats' },
     { id: 'nebbia.drizzleRide', label: '疏雨轻车', mode: 'nebbia', source: 'drums' },
     { id: 'nebbia.aquaBeat', label: '舞潮踏拍', mode: 'nebbia', source: 'beats' },
-    { id: 'metaphor.annihilation', label: '湮灭对撞', mode: 'metaphor', source: 'beats' }
+    { id: 'metaphor.annihilation', label: '湮灭对撞', mode: 'metaphor', source: 'beats' },
+    { id: 'tune.actorBeat', label: '角色随拍', mode: 'tune', source: 'beats' }
   ]
 
   var shared = {

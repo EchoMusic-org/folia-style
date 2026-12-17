@@ -265,6 +265,24 @@
 }
 .fsw-picture-btn:hover{color:var(--st-t1);background:var(--st-fill2)}
 .fsw-picture-btn.active{background:var(--st-raise);color:var(--st-t1);box-shadow:0 0 0 1px var(--fsw-accent,#00f5d4)}
+/* 角色肖像卡片（调谐）：上像素肖像下名字，4 列 */
+.fsw-picture-btn.has-portrait{
+  height:auto;padding:6px 4px 5px;
+  display:flex;flex-direction:column;align-items:center;gap:4px;
+  white-space:normal;
+}
+.fsw-picture-btn.has-portrait canvas{
+  display:block;width:100%;aspect-ratio:16/10;
+  image-rendering:pixelated;border-radius:6px;
+  background:var(--st-card);
+}
+.fsw-picture-label{font-size:10.5px;line-height:1.2;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fsw-row.stacked{flex-wrap:wrap;align-items:center}
+.fsw-row.stacked .fsw-row-below{flex-basis:100%;width:100%;min-width:0;display:flex}
+/* 堆叠行的分段控件占满整行，五段均分不溢出 */
+.fsw-row.stacked .fsw-row-below .fsw-seg{width:100%;box-sizing:border-box}
+.fsw-row.stacked .fsw-row-below .fsw-seg-btn{flex:1;text-align:center;padding:0 4px}
+.fsw-group-foot{margin:6px 2px 0;font-size:10.5px;line-height:1.5;color:var(--st-t3)}
 
 /* 颜色输入 */
 .fsw-color{width:40px;height:26px;padding:0;border:1px solid var(--st-track);

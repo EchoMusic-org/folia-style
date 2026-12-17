@@ -120,15 +120,45 @@
     }
   }
 
-  // ===== 网格选项（picture）：按数量自适应列数 =====
+  // ===== 网格选项（picture）：按数量自适应列数（spec.columns 可指定）；带 portrait 的选项画像素肖像卡片 =====
+  function drawTunePortrait(canvas, character) {
+    var painting = window.FoliaTunePainting
+    if (!painting || !painting.paintPortrait) return
+    var ctx = canvas.getContext('2d')
+    if (!ctx) return
+    var sheet = document.createElement('canvas')
+    sheet.width = 48
+    sheet.height = 48
+    var art = sheet.getContext('2d')
+    if (!art) return
+    painting.paintPortrait(art, character)
+    var crops = painting.PORTRAIT_CROPS
+    var crop = crops[character === 'original' ? 'original' : 'persona']
+    ctx.imageSmoothingEnabled = false
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(sheet, crop[0], crop[1], crop[2], crop[3], 0, 0, canvas.width, canvas.height)
+  }
+
   function picture(opts) {
     var count = opts.options.length
-    var cols = count <= 2 ? 2 : (count === 3 ? 3 : (count === 4 ? 4 : 5))
+    var cols = opts.columns || (count <= 2 ? 2 : (count === 3 ? 3 : (count === 4 ? 4 : 5)))
     var root = el('div', 'fsw-picture cols-' + cols)
     var buttons = []
     opts.options.forEach(function (option) {
-      var btn = el('button', 'fsw-picture-btn', option.label)
+      var hasPortrait = Boolean(option.portrait)
+      var btn = el('button', 'fsw-picture-btn' + (hasPortrait ? ' has-portrait' : ''))
       btn.type = 'button'
+      if (hasPortrait) {
+        // 设置面板里的角色卡片缩略肖像（调谐：48×48 静息帧裁 16:10，不上 Pixi 实例）
+        var canvas = document.createElement('canvas')
+        canvas.width = 160
+        canvas.height = 100
+        drawTunePortrait(canvas, option.portrait)
+        btn.appendChild(canvas)
+        btn.appendChild(el('span', 'fsw-picture-label', option.label))
+      } else {
+        btn.textContent = option.label
+      }
       btn.addEventListener('click', function () {
         if (opts.value === option.value) return
         opts.value = option.value
@@ -204,21 +234,31 @@
     }
   }
 
-  // ===== 行 =====
+  // ===== 行（opts.below：控件独占整行排在标签下方，对齐上游 Row below / PictureGrid） =====
   function row(label, controlRoot, opts) {
     opts = opts || {}
-    var root = el('div', 'fsw-row' + (opts.sub ? ' sub' : ''))
+    var root = el('div', 'fsw-row' + (opts.sub ? ' sub' : '') + (opts.below ? ' stacked' : ''))
     var labelWrap = el('div')
-    labelWrap.style.cssText = 'flex-shrink:0;max-width:44%;min-width:0'
+    // 堆叠行（标签在上、控件整行在下）标签区占满一行，提示文字不会被右侧控件挤压或重叠
+    labelWrap.style.cssText = opts.below
+      ? 'flex-shrink:0;max-width:100%;min-width:0'
+      : 'flex-shrink:0;max-width:44%;min-width:0'
     var labelEl = el('span', 'fsw-row-label', label)
     labelWrap.appendChild(labelEl)
     if (opts.hint) {
       labelWrap.appendChild(el('div', 'fsw-row-hint', opts.hint))
     }
     root.appendChild(labelWrap)
-    var control = el('div', 'fsw-row-control')
-    control.appendChild(controlRoot)
-    root.appendChild(control)
+    if (controlRoot) {
+      var control = el('div', 'fsw-row-control')
+      control.appendChild(controlRoot)
+      root.appendChild(control)
+    }
+    if (opts.below) {
+      var belowWrap = el('div', 'fsw-row-below')
+      belowWrap.appendChild(opts.below)
+      root.appendChild(belowWrap)
+    }
     return root
   }
 
@@ -315,7 +355,7 @@
           })
         } else if (spec.type === 'picture') {
           control = picture({
-            options: spec.options, value: getPath(api.get(), spec.key),
+            options: spec.options, columns: spec.columns, value: getPath(api.get(), spec.key),
             onChange: function (v) { api.patch(spec.key, v, true) }
           })
         } else if (spec.type === 'color') {
@@ -333,11 +373,14 @@
           })
         }
         if (!control) return
-        var rowEl = row(spec.label, control.root, { sub: spec.sub })
+        var rowEl = spec.below
+          ? row(spec.label, null, { sub: spec.sub, hint: spec.hint, below: control.root })
+          : row(spec.label, control.root, { sub: spec.sub, hint: spec.hint })
         card.appendChild(rowEl)
         controls.push({ spec: spec, control: control, rowEl: rowEl })
       })
       root.appendChild(card)
+      if (group.footer) root.appendChild(el('div', 'fsw-group-foot', group.footer))
     })
 
     function refreshVisibleImpl() {

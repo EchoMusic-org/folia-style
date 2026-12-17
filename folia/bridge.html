@@ -11,7 +11,7 @@
 <div id="app">
   <!-- 新背景系统宿主：6 种背景自持 DOM 挂载点（z-index 低于歌词模式层） -->
   <div id="folia-bg-host" style="position:absolute;inset:0;overflow:hidden;z-index:1;"></div>
-  <!-- 新歌词模式宿主：13 种模式自持 DOM 挂载点 -->
+  <!-- 新歌词模式宿主：19 种模式自持 DOM 挂载点 -->
   <div id="folia-mode-host" style="position:absolute;inset:0;overflow:hidden;z-index:5;"></div>
   <!-- 场景根：z-index 8 落在歌词模式层(5)与底部控制条(10)之间；显隐由 body.folia-scene-on 控制（base.css） -->
   <div id="folia-scene-root" style="position:absolute;inset:0;overflow:hidden;z-index:8;touch-action:none"></div>
@@ -176,6 +176,7 @@
 <script src="runtime/lyrics-data.js"></script>
 <script src="runtime/tunings.js"></script>
 <script src="runtime/seed-hash.js"></script>
+<script src="runtime/oklab.js"></script>
 <script src="runtime/theme-color-math.js"></script>
 <script src="runtime/beatfx.js"></script>
 <script src="runtime/dual-theme.js"></script>
@@ -749,7 +750,7 @@ function onSongMaybeChanged(){
 var lyricsLayer=document.getElementById('lyrics-layer');
 var subtitleBar=document.getElementById('subtitle-bar');
 // 旧歌词行渲染体系（currentLineEl/进出退场调度/initFume/renderLyricLine/createNewLine/
-// updateWordStates/modeMap 分发）已整体移除，歌词渲染由 18 种新模式在 folia-mode-host 内自持完成。
+// updateWordStates/modeMap 分发）已整体移除，歌词渲染由 19 种新模式在 folia-mode-host 内自持完成。
 
 // ===== 队列 =====
 var queueList=document.getElementById('queue-list');
