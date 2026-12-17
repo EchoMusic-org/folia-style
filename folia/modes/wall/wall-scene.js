@@ -270,6 +270,7 @@
     var panTweenY = null
     var panLock = false
     var pendingFocusPan = null
+    var inPlacePan = null
     var inertia = null
     var drag = null
     var suppressClickUntil = 0
@@ -594,6 +595,17 @@
       return center ? center.y : 0
     }
 
+    function tileScreenCenter(laneId, row) {
+      var record = tiles.get(laneId + ':' + row)
+      if (!record || !record.el) return null
+      var rect = record.el.getBoundingClientRect()
+      var base = collage.getBoundingClientRect()
+      return {
+        x: rect.left + rect.width / 2 - base.left,
+        y: rect.top + rect.height / 2 - base.top
+      }
+    }
+
     function pickFocusRow(laneId, queueIndex, targetWorldY) {
       var now = nowMs()
       var blend = Geo.sampleTween(morphTween, now)
@@ -664,7 +676,7 @@
       markDirty()
     }
 
-    function enterFocus(laneId, row, queueIndex, track, animate) {
+    function enterFocus(laneId, row, queueIndex, track, animate, inPlace) {
       cancelPendingFocusClick()
       var now = nowMs()
       if (!focusedMode && animate) {
@@ -672,6 +684,15 @@
       }
       var duration = animate ? animDuration(Geo.FOCUS_LAYOUT_MS) : 0
       var key = laneId + ':' + row
+      if (inPlace) {
+        // 原位切换：记录目标卡片当前屏幕位置，形变期间由相机锚定保持该点不动
+        var targetScreen = tileScreenCenter(laneId, row)
+        inPlacePan = duration > 0 && targetScreen
+          ? { laneId: laneId, row: row, screen: targetScreen, until: now + duration }
+          : null
+      } else {
+        inPlacePan = null
+      }
       if (focusedMode && focus.key && focus.key !== key) {
         retractExpansion(focus.laneId, focus.row, now, duration)
       }
@@ -712,8 +733,8 @@
       }
       focusedMode = true
       hasEverFocused = true
-      panLock = true
-      pendingFocusPan = duration > 0
+      panLock = !inPlace
+      pendingFocusPan = !inPlace && duration > 0
         ? { start: now, duration: animDuration(Geo.FOCUS_PAN_MS), fromScreen: null }
         : null
       inertia = null
@@ -725,11 +746,19 @@
       markDirty()
     }
 
-    function collapseFocus(animate) {
+    function collapseFocus(animate, inPlace) {
       cancelPendingFocusClick()
       if (!focusedMode) return
       var now = nowMs()
       var duration = animate ? animDuration(Geo.FOCUS_LAYOUT_MS) : 0
+      if (inPlace) {
+        var collapseScreen = focus.key ? tileScreenCenter(focus.laneId, focus.row) : null
+        inPlacePan = duration > 0 && collapseScreen
+          ? { laneId: focus.laneId, row: focus.row, screen: collapseScreen, until: now + duration }
+          : null
+      } else {
+        inPlacePan = null
+      }
       if (focus.key) retractExpansion(focus.laneId, focus.row, now, duration)
       for (var i = 0; i < LANE_COUNT; i += 1) {
         var targetWidth = Geo.laneWidth(i)
@@ -747,8 +776,13 @@
       if (focusCardEl && focusCardEl.parentNode) focusCardEl.parentNode.removeChild(focusCardEl)
       focus = { laneId: -1, row: 0, key: '', queueIndex: -1, trackId: '', track: null }
       panLock = false
+      pendingFocusPan = null
       inertia = null
-      if (duration > 0) {
+      if (inPlace) {
+        // 原位切换：保持当前相机位置，由 inPlacePan 在形变期间锚定焦点卡片屏幕位置
+        panTweenX = null
+        panTweenY = null
+      } else if (duration > 0) {
         panTweenX = { from: panX, to: roamCamera.panX, start: now, duration: duration }
         panTweenY = { from: panY, to: roamCamera.panY, start: now, duration: duration }
         zoomTween = Geo.retargetTween(zoomTween, roamCamera.zoom, now, duration)
@@ -775,6 +809,37 @@
       if (idx < 0 || idx >= tracks.length) return false
       if (focusedMode && focus.key === key) return false
       enterFocus(laneId, row, idx, tracks[idx], true)
+      return true
+    }
+
+    // 原位切到紧凑模式：选出当前稀疏画面中离视口中心最近的当前曲目卡片并锚定原位放大
+    function focusCurrentInPlace() {
+      if (!tracks.length) return false
+      var idx = currentIndex >= 0 && currentIndex < tracks.length ? currentIndex : 0
+      var track = tracks[idx]
+      var bestLane = -1
+      var bestRow = 0
+      var bestDistance = Infinity
+      tiles.forEach(function (record) {
+        if (record.queueIndex !== idx) return
+        if (record.el.getAttribute('data-paint-visible') !== 'true') return
+        var rect = record.el.getBoundingClientRect()
+        var base = collage.getBoundingClientRect()
+        var dx = rect.left + rect.width / 2 - base.left - W / 2
+        var dy = rect.top + rect.height / 2 - base.top - H / 2
+        var distance = dx * dx + dy * dy
+        if (distance < bestDistance) {
+          bestDistance = distance
+          bestLane = record.laneId
+          bestRow = record.row
+        }
+      })
+      if (bestLane < 0) {
+        var trackKey = trackIdOf(track)
+        bestLane = pickFocusLane(trackKey + '|' + idx + '|' + tracks.length)
+        bestRow = pickFocusRow(bestLane, idx, cameraCenterWorldY())
+      }
+      enterFocus(bestLane, bestRow, idx, track, true, true)
       return true
     }
 
@@ -809,6 +874,7 @@
       setHover(null, null)
       parallax.reset(true)
       inertia = null
+      inPlacePan = null
       panTweenX = null
       panTweenY = null
       if (focusedMode) {
@@ -1268,6 +1334,30 @@
         wrapLanes(shapes, cam)
       }
 
+      // 原位切换锚定：在形变期间把目标卡片钉在其起始屏幕位置，整面墙围绕该点缩放/倾斜/形变
+      if (inPlacePan) {
+        var anchorShape = shapes[inPlacePan.laneId]
+        if (anchorShape) {
+          var anchorGeom = tileGeometry(inPlacePan.laneId, inPlacePan.row, anchorShape, now)
+          var anchorWorld = {
+            x: anchorShape.x + anchorShape.width / 2,
+            y: anchorGeom.y + anchorGeom.height / 2 - anchorShape.offset,
+            z: 0
+          }
+          var anchorPan = cam.panForAnchor(anchorWorld, inPlacePan.screen)
+          panX = anchorPan.x
+          panY = anchorPan.y
+          cam = buildCamera(now, blend, zoom)
+        }
+        if (now >= inPlacePan.until) {
+          inPlacePan = null
+          if (focusedMode) {
+            // 原位进入紧凑态后记录当前机位，后续 Esc/收起返回同一视角
+            roamCamera = { panX: panX, panY: panY, zoom: zoom }
+          }
+        }
+      }
+
       // 聚焦锁定：聚焦卡片吸附到画面中心；新进入聚焦时按原版 je 的方式把
       // 卡片初始屏幕位置平滑过渡到画面中心（360ms），之后持续居中
       if (focusedMode && focus.key && panLock) {
@@ -1630,6 +1720,7 @@
         drag.moved = true
         panLock = false
         pendingFocusPan = null
+        inPlacePan = null
         var rect = collage.getBoundingClientRect()
         drag.anchor = lastCamera ? lastCamera.unproject({ x: drag.x - rect.left, y: drag.y - rect.top }) : null
         parallax.beginDrag()
@@ -1732,6 +1823,19 @@
       pendingFocusClick = { key: key, timer: timer, at: now }
     }
 
+    // 右键在紧凑模式（聚焦卡片 / 平面紧密卡片墙）与稀疏模式（三维漫游方形照片墙）之间切换
+    function onCollageContextMenu(event) {
+      event.preventDefault()
+      event.stopPropagation()
+      cancelPendingFocusClick()
+      if (focusedMode) {
+        collapseFocus(true, true)
+      } else {
+        focusCurrentInPlace()
+      }
+      markDirty()
+    }
+
     function onCollageClick(event) {
       if (performance.now() < suppressClickUntil) return
       var target = eventTargetTile(event)
@@ -1826,6 +1930,7 @@
       var now = nowMs()
       panLock = false
       pendingFocusPan = null
+      inPlacePan = null
       inertia = null
       var zoom = Math.max(0.05, Geo.sampleTween(zoomTween, now))
       var blend = Geo.sampleTween(morphTween, now)
@@ -1896,6 +2001,7 @@
     collage.addEventListener('pointerdown', onCollagePointerDown)
     collage.addEventListener('click', onCollageClick)
     collage.addEventListener('dblclick', onCollageDblClick)
+    collage.addEventListener('contextmenu', onCollageContextMenu)
     collage.addEventListener('wheel', onCollageWheel, { passive: false })
     collage.addEventListener('keydown', onCollageKeyDown)
     window.addEventListener('pointermove', onWindowPointerMove, { passive: false })
@@ -1997,6 +2103,7 @@
       collage.removeEventListener('pointerdown', onCollagePointerDown)
       collage.removeEventListener('click', onCollageClick)
       collage.removeEventListener('dblclick', onCollageDblClick)
+      collage.removeEventListener('contextmenu', onCollageContextMenu)
       collage.removeEventListener('wheel', onCollageWheel)
       collage.removeEventListener('keydown', onCollageKeyDown)
       window.removeEventListener('pointermove', onWindowPointerMove)
