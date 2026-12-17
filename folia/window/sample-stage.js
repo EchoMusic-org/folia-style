@@ -46,6 +46,24 @@
     return (last.time_ms + last.duration_ms + 2000) / 1000
   }
 
+  // 照片墙等需要队列数据的样式用的示例曲目列表：首项是当前示例曲目，其余按示例歌词行生成，
+  // 没有封面 URL（样式侧用确定性渐变作占位图），保证样式窗口预览与缩略图也能看到"照片墙"形态。
+  function buildSampleQueue(set) {
+    if (!set) return []
+    var lines = set.lines || []
+    var list = [{ id: 'sample-current', title: set.title || '预览示例', artist: set.artist || '', cover: '' }]
+    var limit = Math.min(lines.length, 11)
+    for (var i = 0; i < limit; i += 1) {
+      list.push({
+        id: 'sample-' + (i + 1),
+        title: lines[i].text || '示例歌词',
+        artist: set.artist || '预览示例',
+        cover: ''
+      })
+    }
+    return list
+  }
+
   // 模拟音频包络：基线 + 慢波 + 节拍脉冲，bass/mid/treble 分频相位错开
   function fakeAudio(t) {
     var beat = Math.max(0, Math.sin(t * Math.PI * 2 * (120 / 60 / 2)))
@@ -94,6 +112,12 @@
     function sampleSet() { return SAMPLE_SETS[sampleId] || SAMPLE_SETS.default }
 
     var adaptedCache = { id: null, lines: null }
+    var sampleQueueCache = { id: null, queue: null }
+    function sampleQueue() {
+      if (sampleQueueCache.id === sampleId && sampleQueueCache.queue) return sampleQueueCache.queue
+      sampleQueueCache = { id: sampleId, queue: buildSampleQueue(sampleSet()) }
+      return sampleQueueCache.queue
+    }
     function adaptedSampleLines() {
       if (adaptedCache.id === sampleId && adaptedCache.lines) return adaptedCache.lines
       var set = sampleSet()
@@ -140,7 +164,9 @@
         songTitle: set.title,
         songArtist: set.artist,
         songAlbum: '',
-        coverUrl: null
+        coverUrl: null,
+        queue: sampleQueue(),
+        queueIndex: 0
       }
       try { instance.tick(frameState) } catch (e) { /* 预览帧异常不阻塞 */ }
       if (frameHook) {
@@ -283,5 +309,5 @@
     }
   }
 
-  window.FoliaSampleStage = { create: create, SAMPLE_SETS: SAMPLE_SETS, fakeAudio: fakeAudio }
+  window.FoliaSampleStage = { create: create, SAMPLE_SETS: SAMPLE_SETS, fakeAudio: fakeAudio, buildSampleQueue: buildSampleQueue }
 })()

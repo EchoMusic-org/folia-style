@@ -67,7 +67,11 @@
       songTitle: set.title,
       songArtist: set.artist,
       songAlbum: '',
-      coverUrl: null
+      coverUrl: null,
+      queue: window.FoliaSampleStage && window.FoliaSampleStage.buildSampleQueue
+        ? window.FoliaSampleStage.buildSampleQueue(set)
+        : null,
+      queueIndex: 0
     }
   }
 

@@ -1,5 +1,5 @@
 // 模式注册表：替代 bridge.html 中硬编码的 modeMap，对齐 folia-major 的 visualizer registry。
-// 19 种歌词动画模式；旧 localStorage id 自动映射到新 id。
+// 20 种歌词动画模式；旧 localStorage id 自动映射到新 id。
 // 每个模式暴露统一生命周期：
 //   create(tuning) → { id, mount, setTheme, setLines, tick, destroy, [setFontScale], [setTuning] }
 // create(tuning)：tuning 为归一化后的样式参数对象（undefined 时模式用内置默认），由设置窗口调参传入。
@@ -23,7 +23,7 @@
     twgl: { file: 'vendor/twgl-full.min.js', globalCheck: function () { return window.twgl } }
   }
 
-  // 19 种模式定义（order 沿用原版 BUILTIN_VISUALIZER_MODES）
+  // 20 种模式定义（19 种沿用原版 BUILTIN_VISUALIZER_MODES 的 order，另加照片墙）
   // file 可为单个路径或路径数组（大体量模式按模块拆分，按数组顺序加载）
   // 调谐（tune）为 Pixi 模式（移植自 folia-major tune/，order 5 排在最前）：网格着色器 + 位图歌词精灵 + 像素小角色
   var MODES = [
@@ -233,7 +233,15 @@
       'modes/diorama/diorama-scene.js',
       'modes/diorama.js'
     ], globalName: 'FoliaModeDiorama', vendor: ['three'], order: 120, majorId: 'diorama' },
-    { id: 'still', legacyIds: [], label: '静止', file: 'modes/still.js', globalName: 'FoliaModeStill', vendor: [], order: 130, majorId: 'still' }
+    { id: 'still', legacyIds: [], label: '静止', file: 'modes/still.js', globalName: 'FoliaModeStill', vendor: [], order: 130, majorId: 'still' },
+    // 照片墙（移植自 KUGOU-WAVE 首页漫游墙）：纯 DOM + CSS 3D，无第三方 vendor；
+    // 文件按依赖序加载：几何/相机 → 聚焦卡片歌词 → 场景引擎 → 模式入口
+    { id: 'wall', legacyIds: [], label: '照片墙', file: [
+      'modes/wall/wall-geometry.js',
+      'modes/wall/wall-lyrics.js',
+      'modes/wall/wall-scene.js',
+      'modes/wall.js'
+    ], globalName: 'FoliaModeWall', vendor: [], order: 140, majorId: 'wall' }
   ]
 
   var loadedScripts = {}      // file → Promise

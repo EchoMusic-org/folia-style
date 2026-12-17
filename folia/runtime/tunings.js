@@ -1,7 +1,7 @@
 // 样式参数（tuning）数据层：schema 定义 + 读写 + 归一化 + 持久化。
 // schema 移植自 folia-major 各样式 tuning.ts / *SettingsPanel.tsx（键、默认值、范围、中文 label），
 // 仅收录插件实际消费的键（未消费的键开了无效，不列入；差异见各模式注释与插件 CLAUDE.md）。
-// 19 种模式 + 7 种背景。
+// 20 种模式 + 7 种背景。
 // 存储键：模式 folia-tuning-<modeId>、背景 folia-bgtuning-<bgId>、外观 folia-appearance、随机池 folia-randomPool。
 // 模式 create(tuning) / 背景 create(config) 经 resolveModeTuning / resolveBgTuning 得到完整归一化对象。
 (function () {
@@ -534,7 +534,25 @@
           { key: 'backgroundParticleRadial', label: '径向密度', type: 'slider', min: 1, max: 4, step: 1, integer: true, default: 2, sub: true, visibleWhen: { key: 'showParticles', eq: true } }
         ]}
       ]
-    }
+    },
+    wall: {
+      label: '照片墙',
+      // 复刻 KUGOU-WAVE 首页漫游墙（drift 展示）。画质档位决定倾斜/景深/裁剪上限/裁剪间隔等，
+      // 聚焦卡片大小随卡片大小一起缩放；悬停抬升按档位同比例缩放。
+      groups: [
+        { title: '画质', keys: [
+          { key: 'quality', label: '画质档位', type: 'segmented', below: true, hint: '自动按设备核心数、内存、显卡型号与电源状态分档（电池供电时落到省电档）。', options: [
+            { value: 'auto', label: '自动' }, { value: 'ultra', label: '极致' }, { value: 'high', label: '高品质' },
+            { value: 'medium', label: '均衡' }, { value: 'low', label: '流畅' }, { value: 'minimal', label: '省电' }
+          ], default: 'auto' }
+        ]},
+        { title: '照片墙参数', keys: [
+          { key: 'driftSpeed', label: '漂移速度', type: 'slider', min: 0, max: 3, step: 0.1, unit: 'x', default: 1 },
+          { key: 'cardScale', label: '卡片大小', type: 'slider', min: 0.7, max: 1.4, step: 0.05, unit: 'x', default: 1 },
+          { key: 'hoverLift', label: '悬停抬升', type: 'slider', min: 0, max: 24, step: 2, unit: 'px', default: 12 }
+        ]}
+      ]
+    },
     // still（静止）无调参项
   }
 
