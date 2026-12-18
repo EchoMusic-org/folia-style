@@ -275,6 +275,22 @@ var mainModePaused=false;           // 样式设置窗口打开时暂停主页�
 var sceneHost=null;                 // 场景宿主（第三类：与歌词模式/背景并列；启动段创建）
 var sceneActive=false;              // 场景 running 中：主模式/背景让位，表面用 previewCreate 第二实例
 var frameListeners=[];              // 实时帧订阅（样式设置窗口的实时预览源）
+// 原生触控板原始触点只在照片墙为当前主模式且主页面未暂停时需要：宿主据此按需订阅设备，
+// 其他模式不读触控板；帧经 echo-folia:touchpad 消息转发给当前模式消费
+var touchpadRequested=false;
+function touchpadNeeded(){
+  return !sceneActive&&!mainModePaused&&Boolean(activeMode)&&activeMode.id==='wall'&&typeof activeMode.onTouchpadFrame==='function';
+}
+function notifyTouchpadNeed(){
+  var need=touchpadNeeded();
+  // 需求消失时补一帧空触点（失焦/暂停/切模式），让照片墙立即结束进行中的触控板手势
+  if(!need&&touchpadRequested&&activeMode&&typeof activeMode.onTouchpadFrame==='function'){
+    try{activeMode.onTouchpadFrame({device:'',contacts:[]})}catch(e){}
+  }
+  if(need===touchpadRequested)return;
+  touchpadRequested=need;
+  parent.postMessage({source:'echo-folia-child',type:'echo-folia:touchpad-need',payload:{enabled:need}},'*');
+}
 // 宿主窗口背景有效状态（echo-folia:window-background / echo-folia:init 推送）：
 // { enabled:窗口背景是否开启, frosted:毛玻璃, opacity:背景不透明度 0~1, keepOnBlur:失焦保持毛玻璃 }，transparent 背景消费
 var windowBgState={enabled:false,frosted:false,opacity:1,keepOnBlur:false,activeEnabled:false};
@@ -442,6 +458,7 @@ async function switchToMode(id){
   if(sceneActive){
     currentAnimMode=window.FoliaRegistry.resolveId(id);
     if(sceneHost)sceneHost.syncBorrowed();
+    notifyTouchpadNeed();
     return
   }
   switchingMode=true;
@@ -457,6 +474,7 @@ async function switchToMode(id){
     if(activeMode.setLines)activeMode.setLines(S.adaptedLines);
   }catch(e){console.warn('[Folia] 模式切换失败',e)}
   switchingMode=false;
+  notifyTouchpadNeed();
 }
 
 // 应用样式参数变化：当前模式实例支持 setTuning 则热更，否则销毁重建（携带新 tuning）
@@ -1047,6 +1065,12 @@ window.addEventListener('message',function(ev){
       }
       // 三段开关选中态/禁用态跟随宿主实际生效值（含临时接管后的回推）
       syncTransparentPanel();
+      break;
+    case'echo-folia:touchpad':
+      // 原生触控板原始触点帧：仅照片墙主模式消费（其余模式/暂停/场景让位时直接丢弃）
+      if(!mainModePaused&&!sceneActive&&activeMode&&activeMode.id==='wall'&&typeof activeMode.onTouchpadFrame==='function'){
+        try{activeMode.onTouchpadFrame(d.payload)}catch(e){}
+      }
       break;
   }
 });
@@ -1813,6 +1837,7 @@ function onSceneStatus(status){
     document.body.classList.remove('folia-scene-on');
     ensureMainRendering();
   }
+  notifyTouchpadNeed();
   // 样式窗口开着时同步场景页的状态提示与座位图
   if(window.FoliaStyleWindow&&window.FoliaStyleWindow.onSceneChange){
     window.FoliaStyleWindow.onSceneChange(status);
@@ -2049,6 +2074,7 @@ window.FoliaBridge={
   setMainModePaused:function(paused){
     mainModePaused=Boolean(paused);
     if(sceneHost)sceneHost.setPaused(mainModePaused);
+    notifyTouchpadNeed();
   },
   // 场景（第三类：与歌词模式/背景并列）：选中即持久化（样式窗口的卡片高亮与重开恢复都读这里）
   getSceneId:function(){ return sceneHost?sceneHost.getSceneId():null },

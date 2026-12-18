@@ -206,6 +206,10 @@ function createPlayerFrame(ctx, closeOverlay) {
       let lastLyricsKey = ''
       let lastSpectrumFrame = null
       let spectrumDispose = null
+      // 原生触控板原始触点：只在 iframe 报告照片墙需要时订阅（ctx.input?.touchpad 缺失时自动退回 wheel）
+      let touchpadDispose = null
+      let touchpadWanted = false
+      let touchpadUnavailable = false
       let lyricStoreUnsub = null
       let lastLyricStoreKey = ''
       let stopTrackWatch = null
@@ -228,6 +232,49 @@ function createPlayerFrame(ctx, closeOverlay) {
           },
           '*',
         )
+      }
+
+      // 停止原生触控板订阅（插件停用/覆盖层卸载/切离照片墙时调用）
+      const stopTouchpadSubscription = () => {
+        if (!touchpadDispose) return
+        try {
+          touchpadDispose()
+        } catch (error) {
+          console.warn('[FoliaBridge] 退订原生触控板失败', error)
+        }
+        touchpadDispose = null
+      }
+
+      // 订阅原生触控板原始触点并转发给 iframe；失败时静默回退到 wheel 平移
+      const ensureTouchpadSubscription = () => {
+        if (disposed || touchpadUnavailable || touchpadDispose) return
+        const touchpad = ctx.input?.touchpad
+        if (!touchpad || typeof touchpad.subscribe !== 'function') {
+          touchpadUnavailable = true
+          return
+        }
+        try {
+          touchpadDispose = touchpad.subscribe(
+            (frame) => {
+              if (disposed || !touchpadWanted) return
+              postToFrame({
+                type: 'echo-folia:touchpad',
+                payload: frame,
+              })
+            },
+            {
+              onError: (error) => {
+                console.warn('[FoliaBridge] 原生触控板不可用，回退滚轮平移', error)
+                touchpadUnavailable = true
+                stopTouchpadSubscription()
+              },
+            },
+          )
+        } catch (error) {
+          console.warn('[FoliaBridge] 原生触控板订阅失败，回退滚轮平移', error)
+          touchpadUnavailable = true
+          touchpadDispose = null
+        }
       }
 
       // 获取当前队列状态
@@ -951,6 +998,14 @@ function createPlayerFrame(ctx, closeOverlay) {
             pushAppearance()
             pushPosition('init')
             break
+          case 'echo-folia:touchpad-need': {
+            // 照片墙模式激活/停用通知：只在该模式期间持有原生触控板订阅
+            const enabled = data.payload?.enabled === true
+            touchpadWanted = enabled
+            if (enabled) ensureTouchpadSubscription()
+            else stopTouchpadSubscription()
+            break
+          }
         }
       }
 
@@ -1036,6 +1091,9 @@ function createPlayerFrame(ctx, closeOverlay) {
         stopWindowBackgroundWatch = null
         if (spectrumDispose) spectrumDispose()
         spectrumDispose = null
+        touchpadWanted = false
+        stopTouchpadSubscription()
+        touchpadUnavailable = false
       })
 
       const renderLoading = () =>

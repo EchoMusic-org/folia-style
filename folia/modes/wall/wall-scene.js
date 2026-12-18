@@ -30,6 +30,13 @@
   var DRIFT_SPEED = 32
   var FLING_DURATION_MS = 840
   var FLING_MAX_DISTANCE = 560
+  // 原生触控板原始触点平移：毫米→屏幕像素增益、缺省物理尺寸与手势结束后的 wheel 屏蔽时长
+  var TOUCHPAD_PX_PER_MM = 10
+  var TOUCHPAD_DEFAULT_WIDTH_MM = 100
+  var TOUCHPAD_DEFAULT_HEIGHT_MM = 60
+  var TOUCHPAD_FLING_WINDOW_MS = 80
+  var TOUCHPAD_WHEEL_BLOCK_MS = 150
+  var TOUCHPAD_WHEEL_STREAM_GAP_MS = 100
   var DOUBLE_CLICK_WINDOW_MS = 500
   var SINGLE_CLICK_FOCUS_DELAY_MS = 100
   var ROW_AVG_HEIGHT = 268
@@ -275,6 +282,10 @@
     var drag = null
     var touchPointers = new Map()
     var pinch = null
+    var touchpadGesture = null
+    var touchpadWheelBlockUntil = 0
+    var touchpadWheelBlockArmed = false
+    var touchpadWheelLastBlockedAt = 0
     var suppressClickUntil = 0
     var lastActed = { key: '', at: 0 }
     var pendingFocusClick = null
@@ -2021,6 +2032,210 @@
       resetView()
     }
 
+    // ===== 原生触控板双指平移与缩放（Windows 精确式触控板原始触点，绕开系统轴向锁定） =====
+    // 每帧同时用双指中点位移平移、双指间距变化缩放，并以手势起点的屏幕中心世界点为锚，
+    // 确保两个方向与缩放逐帧同步响应，不经过系统 ctrl+wheel 捏合合成，因而没有阈值延迟
+    function applyTouchpadTransform(gesture, nextZoom, dxPx, dyPx, now) {
+      // 直接落定缩放补间，避免现有 320ms 缓动拖慢细微缩放反馈
+      zoomTween = Geo.retargetTween(zoomTween, nextZoom, now, 0)
+      var blend = Geo.sampleTween(morphTween, now)
+      if (gesture.anchorWorld) {
+        var target = {
+          x: gesture.baseX + gesture.accX,
+          y: gesture.baseY + gesture.accY
+        }
+        var cam = buildCamera(now, blend, nextZoom)
+        var pan = cam.panForAnchor(gesture.anchorWorld, target)
+        panX = pan.x
+        panY = pan.y
+        return
+      }
+      // 极早期尚未拿到相机时的兜底：按相对位移累加（平面平移下与当前 pan 无关）
+      var scale = Math.max(0.01, (ROAMING_SCALE + (baseScale - ROAMING_SCALE) * blend) *
+        nextZoom * tuning.cardScale)
+      panX += dxPx / scale
+      panY += dyPx / scale
+    }
+
+    function beginTouchpadGesture(frame, idKey, widthMm, heightMm, cx, cy, distMm, perfNow) {
+      // 与 wheel 平移分支一致：开始手势即解除聚焦锁定并清理补间/惯性
+      panLock = false
+      pendingFocusPan = null
+      inPlacePan = null
+      inertia = null
+      panTweenX = null
+      panTweenY = null
+      touchpadWheelBlockArmed = false
+      touchpadWheelBlockUntil = 0
+      touchpadWheelLastBlockedAt = 0
+      var now = nowMs()
+      var startZoom = Geo.clamp(Geo.sampleTween(zoomTween, now), ZOOM_MIN, ZOOM_MAX)
+      zoomTween = Geo.retargetTween(zoomTween, startZoom, now, 0)
+      var anchorCam = lastCamera
+      if (!anchorCam) {
+        anchorCam = buildCamera(now, Geo.sampleTween(morphTween, now), startZoom)
+      }
+      var anchorWorld = anchorCam ? anchorCam.unproject({ x: W / 2, y: H / 2 }) : null
+      touchpadGesture = {
+        idKey: idKey,
+        device: String((frame && frame.device) || ''),
+        widthMm: widthMm,
+        heightMm: heightMm,
+        lastX: cx,
+        lastY: cy,
+        lastDist: Math.max(0.5, distMm),
+        zoom: startZoom,
+        anchorWorld: anchorWorld,
+        accX: 0,
+        accY: 0,
+        baseX: W / 2,
+        baseY: H / 2,
+        samples: [{ x: W / 2, y: H / 2, at: perfNow }]
+      }
+      markDirty()
+    }
+
+    // 结束触控板手势：用手势末尾约 80ms 的样本速度启动现有 inertia；
+    // 空帧（宿主失焦/隐藏/停用补发）只中止手势不甩动
+    function endTouchpadGesture(allowFling) {
+      var gesture = touchpadGesture
+      if (!gesture) return
+      touchpadGesture = null
+      var perfNow = performance.now()
+      // 抬手后系统惯性仍会补发 wheel，先屏蔽平移再按连续事件间隔续期
+      touchpadWheelBlockUntil = perfNow + TOUCHPAD_WHEEL_BLOCK_MS
+      touchpadWheelBlockArmed = false
+      if (allowFling) {
+        var samples = gesture.samples
+        if (samples.length >= 2) {
+          var last = samples[samples.length - 1]
+          if (perfNow - last.at <= 90) {
+            var windowStart = last.at - TOUCHPAD_FLING_WINDOW_MS
+            var first = samples[0]
+            for (var i = 0; i < samples.length - 1; i += 1) {
+              if (samples[i + 1].at >= windowStart) {
+                first = samples[i]
+                break
+              }
+            }
+            var elapsed = Math.max(16, last.at - first.at)
+            var vx = (last.x - first.x) / elapsed
+            var vy = (last.y - first.y) / elapsed
+            var speed = Math.hypot(vx, vy)
+            if (speed > 0.025 && profile.animate) {
+              // 以当前 pan 状态重建一次相机求锚点世界坐标，保证惯性首帧与抬手位置连续
+              var now = nowMs()
+              var blend = Geo.sampleTween(morphTween, now)
+              var zoom = Math.max(0.05, Geo.sampleTween(zoomTween, now))
+              var cam = buildCamera(now, blend, zoom)
+              var world = cam.unproject({ x: last.x, y: last.y })
+              if (world) {
+                var distance = Math.min((speed * FLING_DURATION_MS) / 3, FLING_MAX_DISTANCE)
+                inertia = {
+                  world: world,
+                  screen: { x: last.x, y: last.y },
+                  dx: (vx / speed) * distance,
+                  dy: (vy / speed) * distance,
+                  start: now,
+                  duration: FLING_DURATION_MS
+                }
+              }
+            }
+          }
+        }
+      }
+      markDirty()
+    }
+
+    // 宿主转发的触控板帧：仅「恰好两指 tip 为真且非手掌误触」时平移；
+    // 抬手帧以 tip:false 出现、之后直接停报，因此结束条件按有效触点数判断而非 contacts.length
+    function onTouchpadFrame(frame) {
+      if (!mounted) return
+      var contacts = frame && Array.isArray(frame.contacts) ? frame.contacts : []
+      var perfNow = performance.now()
+      if (!contacts.length) {
+        if (touchpadGesture) endTouchpadGesture(false)
+        return
+      }
+      var active = []
+      for (var i = 0; i < contacts.length; i += 1) {
+        var contact = contacts[i]
+        if (contact && contact.tip === true && contact.confident !== false) active.push(contact)
+      }
+      if (active.length !== 2) {
+        if (touchpadGesture) endTouchpadGesture(true)
+        return
+      }
+      var a = active[0]
+      var b = active[1]
+      var ax = Number(a.x)
+      var ay = Number(a.y)
+      var bx = Number(b.x)
+      var by = Number(b.y)
+      if (!isFinite(ax) || !isFinite(ay) || !isFinite(bx) || !isFinite(by)) return
+      var idKey = [String(a.id), String(b.id)].sort().join(',')
+      var device = String((frame && frame.device) || '')
+      if (touchpadGesture && (touchpadGesture.idKey !== idKey || touchpadGesture.device !== device)) {
+        // 触点换了一批（旧两指抬起后新两指落下）：结束旧手势，按新手势重新开始
+        endTouchpadGesture(false)
+      }
+      var widthMm = Number(frame.widthMm)
+      if (!(widthMm > 0)) widthMm = TOUCHPAD_DEFAULT_WIDTH_MM
+      var heightMm = Number(frame.heightMm)
+      if (!(heightMm > 0)) heightMm = TOUCHPAD_DEFAULT_HEIGHT_MM
+      if (!touchpadGesture) {
+        var startDist = Math.hypot((bx - ax) * widthMm, (by - ay) * heightMm)
+        beginTouchpadGesture(frame, idKey, widthMm, heightMm,
+          ((ax + bx) / 2) * widthMm, ((ay + by) / 2) * heightMm, startDist, perfNow)
+        return
+      }
+      var gesture = touchpadGesture
+      var cx = ((ax + bx) / 2) * gesture.widthMm
+      var cy = ((ay + by) / 2) * gesture.heightMm
+      var dxMm = cx - gesture.lastX
+      var dyMm = cy - gesture.lastY
+      gesture.lastX = cx
+      gesture.lastY = cy
+      // 双指间距按物理毫米计算，和同帧中点位移一起驱动缩放与平移
+      var distMm = Math.max(0.5, Math.hypot((bx - ax) * gesture.widthMm, (by - ay) * gesture.heightMm))
+      var ratio = distMm / gesture.lastDist
+      gesture.lastDist = distMm
+      var nextZoom = Geo.clamp(gesture.zoom * ratio, ZOOM_MIN, ZOOM_MAX)
+      var zoomChanged = nextZoom !== gesture.zoom
+      gesture.zoom = nextZoom
+      if (dxMm === 0 && dyMm === 0 && !zoomChanged) return
+      // 自然滚动方向与 wheel 平移一致：内容跟随手指移动（毫米 → 屏幕像素）
+      var dxPx = dxMm * TOUCHPAD_PX_PER_MM
+      var dyPx = dyMm * TOUCHPAD_PX_PER_MM
+      gesture.accX += dxPx
+      gesture.accY += dyPx
+      applyTouchpadTransform(gesture, nextZoom, dxPx, dyPx, nowMs())
+      gesture.samples.push({ x: gesture.baseX + gesture.accX, y: gesture.baseY + gesture.accY, at: perfNow })
+      if (gesture.samples.length > 32) gesture.samples.shift()
+      markDirty()
+    }
+
+    // 原生触控板手势进行中或刚结束时，系统仍会补发 wheel（含系统合成的 ctrl+wheel 捏合缩放）；
+    // 手势期间直接屏蔽，结束后按连续事件间隔续期屏蔽，避免与原始触点叠加成双倍位移/缩放
+    function touchpadWheelBlocked(perfNow) {
+      if (touchpadGesture) {
+        touchpadWheelBlockArmed = true
+        touchpadWheelLastBlockedAt = perfNow
+        touchpadWheelBlockUntil = perfNow + TOUCHPAD_WHEEL_BLOCK_MS
+        return true
+      }
+      if (perfNow < touchpadWheelBlockUntil) {
+        if (!touchpadWheelBlockArmed || perfNow - touchpadWheelLastBlockedAt <= TOUCHPAD_WHEEL_STREAM_GAP_MS) {
+          touchpadWheelBlockArmed = true
+          touchpadWheelLastBlockedAt = perfNow
+          touchpadWheelBlockUntil = perfNow + TOUCHPAD_WHEEL_BLOCK_MS
+          return true
+        }
+      }
+      touchpadWheelBlockArmed = false
+      return false
+    }
+
     function onCollageWheel(event) {
       if (!collage.contains(event.target)) return
       event.preventDefault()
@@ -2030,12 +2245,17 @@
       if (!deltaX && !deltaY) return
       var discrete = event.deltaMode !== 0 ||
         (Math.abs(deltaX) < 1 && Math.abs(deltaY) >= 80 && Math.floor(deltaY) === deltaY)
+      var perfNow = performance.now()
       if (event.ctrlKey || discrete) {
+        // 原生触控板双指缩放已由原始触点逐帧直接处理，这里屏蔽其触发的 ctrl+wheel 合成缩放；
+        // 普通鼠标 ctrl+滚轮缩放在无触控板手势时照常生效
+        if (event.ctrlKey && touchpadWheelBlocked(perfNow)) return
         var clampedDelta = Geo.clamp(deltaY, -180, 180)
         var factor = Math.exp(-clampedDelta * (event.ctrlKey ? 0.01 : 0.0015))
         var nextZoom = Geo.clamp(zoomTween.to * factor, ZOOM_MIN, ZOOM_MAX)
         zoomTween = Geo.retargetTween(zoomTween, nextZoom, now, animDuration(320))
       } else {
+        if (touchpadWheelBlocked(perfNow)) return
         panLock = false
         pendingFocusPan = null
         inertia = null
@@ -2245,6 +2465,10 @@
       desiredKeys = new Set()
       touchPointers.clear()
       pinch = null
+      touchpadGesture = null
+      touchpadWheelBlockUntil = 0
+      touchpadWheelBlockArmed = false
+      touchpadWheelLastBlockedAt = 0
       if (resizeObserver) resizeObserver.disconnect()
       collage.removeEventListener('pointermove', onCollagePointerMove)
       collage.removeEventListener('pointerleave', onCollagePointerLeave)
@@ -2282,6 +2506,7 @@
       returnToCurrent: returnToCurrent,
       collapseFocus: collapseFocus,
       focusTileByKey: focusTileByKey,
+      onTouchpadFrame: onTouchpadFrame,
       tick: tick,
       destroy: destroy,
       isFocused: function () { return focusedMode },

@@ -17,9 +17,10 @@
   ],
   "capabilities": {
     "localFiles": true,
-    "audioSpectrum": true
+    "audioSpectrum": true,
+    "nativeTouchpad": true
   },
   "requires": {
-    "echoMusicVersion": ">=2.3.2-beta.2"
+    "echoMusicVersion": ">=2.3.4-beta.3"
   }
 }

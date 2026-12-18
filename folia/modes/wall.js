@@ -389,6 +389,12 @@
       if (scene) scene.setTuning(TUNING)
     }
 
+    // 原生触控板原始触点帧（宿主仅在照片墙激活时订阅并转发）：转交场景做双指平移与松手惯性
+    function onTouchpadFrame(frame) {
+      if (!scene || !frame) return
+      if (typeof scene.onTouchpadFrame === 'function') scene.onTouchpadFrame(frame)
+    }
+
     function tick(frameState) {
       if (!rootEl || !scene || !mountedAlive) return
       lastIsPlaying = frameState.isPlaying === true
@@ -465,6 +471,7 @@
       setLines: setLines,
       setFontScale: setFontScale,
       setTuning: setTuning,
+      onTouchpadFrame: onTouchpadFrame,
       tick: tick,
       // 纯音乐或无歌词阶段也要持续驱动照片墙与队列卡片
       tickWithoutLyrics: true,
