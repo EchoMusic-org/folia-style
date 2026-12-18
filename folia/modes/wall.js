@@ -34,6 +34,12 @@
     '.fw-face-meta{position:absolute;left:clamp(12px,9.2cqw,36px);right:clamp(64px,34cqw,132px);bottom:clamp(12px,10cqw,38px);display:flex;flex-direction:column;gap:clamp(4px,2.6cqw,10px);z-index:1}',
     '.fw-face-meta strong{font-size:clamp(14px,7.5cqw,30px);font-weight:600;line-height:1.2;letter-spacing:-.01em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}',
     '.fw-face-meta span{color:rgba(255,255,255,.6);font-size:clamp(11px,4cqw,16px);line-height:1.3;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}',
+    '.fw-face-play{position:absolute;right:clamp(12px,9.2cqw,36px);bottom:clamp(12px,10cqw,38px);z-index:2;display:flex;align-items:center;justify-content:center;width:clamp(28px,15cqw,56px);height:clamp(28px,15cqw,56px);padding:0;border:1px solid rgba(255,255,255,.35);border-radius:50%;background:rgba(255,255,255,.92);color:#161922;box-shadow:0 4px 16px rgba(0,0,0,.24);cursor:pointer;pointer-events:auto;touch-action:manipulation;transition:transform .18s ease,background .18s ease}',
+    '.fw-face-play:not(:disabled):hover{background:#fff;transform:scale(1.06)}',
+    '.fw-face-play:not(:disabled):active{transform:scale(.94)}',
+    '.fw-face-play:focus-visible{outline:2px solid #fff;outline-offset:3px}',
+    '.fw-face-play:disabled{opacity:.45;cursor:not-allowed}',
+    '.fw-face-play svg{width:48%;height:48%;margin-left:5%;display:block;pointer-events:none}',
     '.fw-focus{position:absolute;inset:auto;top:0;left:0;width:520px;z-index:4;transform-origin:0 0;border-radius:14px;overflow:hidden;pointer-events:none;color:#fff;container-type:size;background:#171b24;background-position:center;background-size:cover;transition:opacity .52s cubic-bezier(.22,1,.36,1)}',
     '.fw-focus[data-leaving=true]{opacity:0;pointer-events:none}',
     '.fw-focus[data-has-cover=true]{background-color:transparent;background-image:none}',
@@ -170,7 +176,7 @@
       refreshFocusCard()
     }
 
-    // 双击卡片播放：非当前曲目按队列下标切歌；当前曲目暂停时恢复播放，播放中不重复起播
+    // 悬停播放按钮与双击共用命令：非当前曲目按队列下标切歌；当前曲目暂停时恢复播放，播放中不重复起播
     function handleTrackPick(queueIndex) {
       if (!isMainInteractiveHost()) return
       if (queueIndex < 0) return
@@ -495,6 +501,7 @@
             renderer: renderer,
             tuning: TUNING,
             gradientFor: gradientFor,
+            canPlay: isMainInteractiveHost(),
             onFocusChange: function (track, queueIndex) {
               if (isCurrent(token)) handleFocusChange(track, queueIndex)
             },

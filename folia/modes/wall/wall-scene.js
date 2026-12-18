@@ -281,6 +281,8 @@
     var faceShadeEl = null
     var faceTitle = null
     var faceArtist = null
+    var facePlayEl = null
+    var facePlayPress = null
     var faceRecord = null
     var laneTurns = new Map()
     var dirty = true
@@ -1097,6 +1099,58 @@
       }, 80)
     }
 
+    function isFacePlayTarget(event) {
+      return !!(facePlayEl && event && event.target &&
+        (event.target === facePlayEl || facePlayEl.contains(event.target)))
+    }
+
+    function onFacePlayPointerDown(event) {
+      // 按钮按下不进入墙面拖拽，记录原曲目，避免单实例卡面换位后播放错歌
+      event.stopPropagation()
+      // 连续点击同一按钮时保留首击的放大任务，换卡才取消旧任务
+      if (!faceRecord || !pendingFocusClick || pendingFocusClick.key !== faceRecord.key) cancelPendingFocusClick()
+      facePlayPress = faceRecord ? { record: faceRecord, track: faceRecord.track, queueIndex: faceRecord.queueIndex } : null
+    }
+
+    function onFacePlayClick(event) {
+      event.preventDefault()
+      event.stopPropagation()
+      var pressed = facePlayPress
+      facePlayPress = null
+      if (!mounted || !facePlayEl || facePlayEl.disabled || event.detail > 1) return
+      cancelPendingFocusClick()
+      var record = faceRecord
+      if (!record || record.queueIndex < 0 || typeof options.onTrackPick !== 'function') return
+      if (event.detail !== 0 && pressed && (pressed.record !== record || pressed.track !== record.track || pressed.queueIndex !== record.queueIndex)) return
+      // 与普通单击共用延迟聚焦，先执行放大，再发送播放命令
+      var now = nowMs()
+      var key = record.key
+      var queueIndex = record.queueIndex
+      var track = record.track
+      lastActed = { key: key, at: now }
+      scheduleSingleClickFocus(key, now, function () {
+        if (focus.queueIndex === queueIndex && focus.track === track) options.onTrackPick(queueIndex, track, key)
+      })
+    }
+
+    function stopFacePlayDoubleClick(event) {
+      // 双击按钮只保留首次 click 的播放，不落入卡片双击或重复切歌
+      event.preventDefault()
+      event.stopPropagation()
+    }
+
+    function onFacePlayPointerCancel(event) {
+      facePlayPress = null
+      event.stopPropagation()
+    }
+
+    function onFacePlayKeyDown(event) {
+      if (event.key === 'Enter' || event.key === ' ') {
+        cancelPendingFocusClick()
+        event.stopPropagation()
+      }
+    }
+
     function buildFace(record) {
       if (!faceEl) {
         faceEl = document.createElement('div')
@@ -1112,6 +1166,24 @@
         meta.appendChild(faceArtist)
         faceEl.appendChild(faceShadeEl)
         faceEl.appendChild(meta)
+        facePlayEl = document.createElement('button')
+        facePlayEl.className = 'fw-face-play'
+        facePlayEl.type = 'button'
+        var svgNS = 'http://www.w3.org/2000/svg'
+        var icon = document.createElementNS(svgNS, 'svg')
+        icon.setAttribute('viewBox', '0 0 24 24')
+        icon.setAttribute('fill', 'currentColor')
+        icon.setAttribute('aria-hidden', 'true')
+        var triangle = document.createElementNS(svgNS, 'path')
+        triangle.setAttribute('d', 'M6 3.5L20 12 6 20.5Z')
+        icon.appendChild(triangle)
+        facePlayEl.appendChild(icon)
+        facePlayEl.addEventListener('pointerdown', onFacePlayPointerDown)
+        facePlayEl.addEventListener('click', onFacePlayClick)
+        facePlayEl.addEventListener('dblclick', stopFacePlayDoubleClick)
+        facePlayEl.addEventListener('pointercancel', onFacePlayPointerCancel)
+        facePlayEl.addEventListener('keydown', onFacePlayKeyDown)
+        faceEl.appendChild(facePlayEl)
         plane.appendChild(faceEl)
       }
       if (faceRecord !== record) {
@@ -1124,6 +1196,9 @@
         faceArtist.textContent = record.track && record.track.artist ? String(record.track.artist) : '未知歌手'
         scheduleFaceShade(record)
       }
+      facePlayEl.disabled = options.canPlay === false || typeof options.onTrackPick !== 'function' || record.queueIndex < 0
+      facePlayEl.setAttribute('aria-label', '播放：' + faceTitle.textContent)
+      facePlayEl.title = facePlayEl.disabled ? '预览模式不支持播放' : '播放：' + faceTitle.textContent
       faceEl.setAttribute('data-hover', 'true')
     }
 
@@ -1657,6 +1732,10 @@
     function onCollagePointerMove(event) {
       if (pinch) return
       if (drag && drag.moved) return
+      if (isFacePlayTarget(event) && faceRecord) {
+        setHover(faceRecord.key, faceRecord.laneId)
+        return
+      }
       var rect = collage.getBoundingClientRect()
       var px = event.clientX - rect.left
       var py = event.clientY - rect.top
@@ -1770,6 +1849,8 @@
     }
 
     function onCollagePointerDown(event) {
+      if (isFacePlayTarget(event)) return
+      facePlayPress = null
       if (event.pointerType === 'touch') {
         touchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
         if (touchPointers.size >= 2) {
@@ -1935,16 +2016,19 @@
       pendingFocusClick = null
     }
 
-    function scheduleSingleClickFocus(key, now) {
+    function scheduleSingleClickFocus(key, now, onFocused) {
       cancelPendingFocusClick()
       // 单击放大约延迟 100ms：双击过快时可在第二击取消，避免卡片提前移位造成误触发
       var timer = setTimeout(function () {
         if (!pendingFocusClick || pendingFocusClick.timer !== timer) return
         pendingFocusClick = null
         if (!mounted) return
-        if (focusedMode && focus.key === key) return
-        focusTileByKey(key)
-        markDirty()
+        if (!focusedMode || focus.key !== key) {
+          focusTileByKey(key)
+          markDirty()
+        }
+        // 播放按钮的命令只能在目标卡片已执行聚焦后发送
+        if (focusedMode && focus.key === key && typeof onFocused === 'function') onFocused()
       }, SINGLE_CLICK_FOCUS_DELAY_MS)
       pendingFocusClick = { key: key, timer: timer, at: now }
     }
@@ -1963,6 +2047,14 @@
     }
 
     function onCollageClick(event) {
+      if (isFacePlayTarget(event)) return
+      if (facePlayPress) {
+        // 从按钮按下后移出再松手的 click 不能误触发卡片单击放大
+        facePlayPress = null
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       if (performance.now() < suppressClickUntil) return
       var target = hitTile(event)
       var now = nowMs()
@@ -1982,6 +2074,10 @@
     }
 
     function onCollageDblClick(event) {
+      if (isFacePlayTarget(event)) {
+        stopFacePlayDoubleClick(event)
+        return
+      }
       cancelPendingFocusClick()
       var now = nowMs()
       var target = hitTile(event)
@@ -2472,6 +2568,15 @@
       tiles.clear()
       hitList = []
       faceRecord = null
+      facePlayPress = null
+      if (facePlayEl) {
+        facePlayEl.removeEventListener('pointerdown', onFacePlayPointerDown)
+        facePlayEl.removeEventListener('click', onFacePlayClick)
+        facePlayEl.removeEventListener('dblclick', stopFacePlayDoubleClick)
+        facePlayEl.removeEventListener('pointercancel', onFacePlayPointerCancel)
+        facePlayEl.removeEventListener('keydown', onFacePlayKeyDown)
+      }
+      facePlayEl = null
       faceEl = null
       faceShadeEl = null
       faceTitle = null
