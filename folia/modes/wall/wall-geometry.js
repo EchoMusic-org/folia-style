@@ -329,7 +329,8 @@
       }
     }
 
-    function viewportBounds(xMin, xMax) {
+    function viewportBounds(xMin, xMax, margin, fullLaneRange) {
+      var n = Math.max(0, Number(margin) || 0)
       var center = unproject({ x: params.width / 2, y: params.height / 2 }) || { x: 0, y: 0 }
       var rowX = [c[0], c[4], c[12]]
       var rowY = [c[1], c[5], c[13]]
@@ -337,14 +338,14 @@
       var planes = [
         [1, 0, -xMin],
         [-1, 0, xMax],
-        [0, 1, 16000 - center.y],
-        [0, -1, 16000 + center.y],
         [rowW[0], rowW[1], rowW[2] - 0.04],
-        rowX,
-        rowY,
-        rowW.map(function (value, index) { return params.width * value - rowX[index] }),
-        rowW.map(function (value, index) { return params.height * value - rowY[index] })
+        rowX.map(function (value, index) { return value + n * rowW[index] }),
+        rowY.map(function (value, index) { return value + n * rowW[index] }),
+        rowW.map(function (value, index) { return (params.width + n) * value - rowX[index] }),
+        rowW.map(function (value, index) { return (params.height + n) * value - rowY[index] })
       ]
+      // 全局包裹范围保留保护边界；逐列精确取行由视锥自然限界，不截掉远端仍可见的小卡片
+      if (!fullLaneRange) planes.push([0, 1, 16000 - center.y], [0, -1, 16000 + center.y])
       var points = []
       for (var i = 0; i < planes.length; i += 1) {
         for (var j = i + 1; j < planes.length; j += 1) {
@@ -380,14 +381,14 @@
       return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
     }
 
-    function screenBounds(rect, margin) {
+    function screenBounds(rect, margin, withPolygon) {
       var n = margin || 0
       var corners = [
         [rect.x, rect.y],
         [rect.x + rect.width, rect.y],
         [rect.x + rect.width, rect.y + rect.height],
         [rect.x, rect.y + rect.height]
-      ].map(function (pair) { return projectPoint(c, { x: pair[0], y: pair[1] }) })
+      ].map(function (pair) { return projectPoint(c, { x: pair[0], y: pair[1], z: rect.z || 0 }) })
       var edges = [
         function (p) { return p.w - 0.04 },
         function (p) { return p.x + n * p.w },
@@ -396,6 +397,12 @@
         function (p) { return (params.height + n) * p.w - p.y }
       ]
       for (var e = 0; e < edges.length; e += 1) {
+        var insideCount = 0
+        for (var check = 0; check < corners.length; check += 1) {
+          if (edges[e](corners[check]) >= 0) insideCount += 1
+        }
+        if (!insideCount) return null
+        if (insideCount === corners.length) continue
         var clipped = []
         for (var i = 0; i < corners.length; i += 1) {
           var a = corners[i]
@@ -423,7 +430,10 @@
         x: minX,
         y: minY,
         width: Math.max.apply(null, xs) - minX,
-        height: Math.max.apply(null, ys) - minY
+        height: Math.max.apply(null, ys) - minY,
+        // 跨近裁剪面的卡片仍可能有屏内部分，返回裁剪多边形供命中与排序使用
+        corners: withPolygon ? corners.map(function (point) { return { x: point.x / point.w, y: point.y / point.w, w: point.w } }) : undefined,
+        depth: withPolygon ? corners.reduce(function (sum, point) { return sum + point.w }, 0) / corners.length : undefined
       }
     }
 

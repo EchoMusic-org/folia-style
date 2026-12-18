@@ -17,8 +17,8 @@
   var ROAMING_SCALE = 1.18
   var ROAMING_GAP = 38
   var FOCUS_GAP = 8
-  var MAX_TILES_HARD = 336
-  var MAX_ROWS_PER_LANE = 28
+  var MAX_TILE_BUDGET = 336
+  var CAMERA_PROJECTION_INDICES = [0, 1, 3, 4, 5, 7, 12, 13, 15]
   var PAINT_MAX_WIDTH = 520
   var SHADE_CACHE_LIMIT = 64
   var SHADE_FAILED_LIMIT = 128
@@ -1176,7 +1176,7 @@
       }
     }
 
-    function projectCard(cam, record) {
+    function projectCard(cam, record, margin) {
       var points = [
         { x: record.x, y: record.y, z: record.z },
         { x: record.x + record.width, y: record.y, z: record.z },
@@ -1187,7 +1187,14 @@
       var depth = 0
       for (var i = 0; i < points.length; i += 1) {
         var point = cam.project(points[i])
-        if (!point || point.w <= 0.04 || !isFinite(point.x) || !isFinite(point.y)) return null
+        if (!point || point.w <= 0.04 || !isFinite(point.x) || !isFinite(point.y)) {
+          // 仅一角越过近裁剪面不代表整卡不可见；交给同源齐次裁剪保留可见部分
+          var clipped = cam.screenBounds({ x: record.x, y: record.y, width: record.width, height: record.height, z: record.z }, margin, true)
+          if (!clipped || !clipped.corners || clipped.corners.length < 3) return null
+          record.depth = clipped.depth
+          record.screenBounds = { left: clipped.x, right: clipped.x + clipped.width, top: clipped.y, bottom: clipped.y + clipped.height }
+          return clipped.corners
+        }
         depth += point.w
         corners.push(point)
       }
@@ -1362,22 +1369,26 @@
         roamCamera = { panX: panX, panY: panY, zoom: zoom }
       }
 
-      // 世界可见矩形：沿用旧裁剪预算，实际可见性由同源相机投影计算
-      var minLaneX = Infinity
-      var maxLaneX = -Infinity
-      for (var mi = 0; mi < LANE_COUNT; mi += 1) {
-        var sx = shapes[mi].x
-        var sw = shapes[mi].width
-        if (sx < minLaneX) minLaneX = sx
-        if (sx + sw > maxLaneX) maxLaneX = sx + sw
-      }
-      var view = cam.viewportBounds(minLaneX - 20, maxLaneX + 20)
+      // 按每列与投影视锥的交集取行，不能用整面墙的世界 AABB 代替各列可见范围
       var scaleNow = (ROAMING_SCALE + (baseScale - ROAMING_SCALE) * blend) * zoom * tuning.cardScale
+      // 漫游态向四周多保留一圈卡片，避免倾斜/视差时角落提前消失；聚焦态维持原范围
+      var roamingPadding = (squareSize + ROAMING_GAP) * (1 - blend)
+      var paintMargin = 4 + roamingPadding * scaleNow
 
       // 裁剪节流（原版 cullIntervalMs / 140px 位移阈值）：
       // 到期、相机位移超阈值、缩放/形态变化或结构变化时才重算卡片集合
       var cameraDistance = Math.hypot(panX - lastCullCamera.x, panY - lastCullCamera.y)
-      var needsCull = cullForced ||
+      var cameraChanged = false
+      if (lastCullCamera.matrix) {
+        for (var projectionIndex = 0; projectionIndex < CAMERA_PROJECTION_INDICES.length; projectionIndex += 1) {
+          var matrixIndex = CAMERA_PROJECTION_INDICES[projectionIndex]
+          if (Math.abs(cam.matrix[matrixIndex] - lastCullCamera.matrix[matrixIndex]) > 1e-5) {
+            cameraChanged = true
+            break
+          }
+        }
+      }
+      var needsCull = cullForced || cameraChanged ||
         (desiredList.length === 0 && tracks.length > 0) ||
         now - lastCullAt >= profile.cullIntervalMs ||
         cameraDistance >= CULL_DISTANCE_THRESHOLD ||
@@ -1386,21 +1397,16 @@
       var cullRan = false
       if (needsCull) {
         cullRan = true
-        var overscan = profile.overscan
-        var viewLeft = view.x - overscan
-        var viewRight = view.x + view.width + overscan
-        var viewTop = view.y - overscan
-        var viewBottom = view.y + view.height + overscan
-        var viewCenterX = view.x + view.width / 2
-        var viewCenterY = view.y + view.height / 2
+        var candidateMargin = paintMargin + profile.overscan * scaleNow
         var candidates = []
         var candidateKeys = new Set()
         var expansionMargin = 420
         for (var ci = 0; ci < LANE_COUNT; ci += 1) {
           var shape = shapes[ci]
-          if (shape.x + shape.width < viewLeft || shape.x > viewRight) continue
-          var localMin = viewTop + shape.offset - expansionMargin
-          var localMax = viewBottom + shape.offset + expansionMargin
+          var laneView = cam.viewportBounds(shape.x, shape.x + shape.width, candidateMargin, true)
+          if (!(laneView.width > 0 && laneView.height > 0)) continue
+          var localMin = laneView.y + shape.offset - expansionMargin
+          var localMax = laneView.y + laneView.height + shape.offset + expansionMargin
           var stepAvg = (squareSize + ROAMING_GAP) * (1 - blend) + ROW_AVG_HEIGHT * blend
           var estimateRow = Math.floor(shape.phaseFloor + localMin / Math.max(80, stepAvg)) - 2
           var guard = 0
@@ -1415,32 +1421,43 @@
           }
           var row = estimateRow - 1
           var rowCount = 0
-          while (rowCount < MAX_ROWS_PER_LANE + 2) {
+          // 行数由本列视锥交集长度决定；固定扫描 30 行会在强透视下漏掉后段屏内卡片
+          var minStep = Math.min(squareSize + ROAMING_GAP, 190 + FOCUS_GAP)
+          var rowLimit = Math.ceil((localMax - localMin) / Math.max(40, minStep)) + 6
+          while (rowCount < rowLimit) {
             var localY = tileLocalY(ci, row, shape.phaseFloor, blend, squareSize)
             if (localY >= localMax) break
             var geom = tileGeometry(ci, row, shape, now)
             var worldTop = geom.y - shape.offset
             var worldBottom = worldTop + geom.height
-            if (worldBottom >= viewTop && worldTop <= viewBottom) {
+            if (worldBottom >= laneView.y && worldTop <= laneView.y + laneView.height) {
               var key = ci + ':' + row
               if (!candidateKeys.has(key)) {
                 var queueIndex = Geo.queueIndexForTile(tracks.length, ci, row)
                 var track = queueIndex >= 0 && queueIndex < tracks.length ? tracks[queueIndex] : null
-                var tileCenterX = shape.x + shape.width / 2
-                var tileCenterY = worldTop + geom.height / 2
-                var visible = worldTop <= view.y + view.height + 2 && worldBottom >= view.y - 2 &&
-                  shape.x + shape.width >= view.x - 2 && shape.x <= view.x + view.width + 2
-                var distance = Math.abs(tileCenterX - viewCenterX) + Math.abs(tileCenterY - viewCenterY)
-                candidates.push({
-                  key: key,
-                  laneId: ci,
-                  row: row,
-                  queueIndex: queueIndex,
-                  track: track,
-                  visible: visible,
-                  score: (visible ? -1e9 : 0) + distance
-                })
-                candidateKeys.add(key)
+                var worldRect = { x: shape.x, y: worldTop, width: geom.width, height: geom.height }
+                var screen = cam.screenBounds(worldRect, 0)
+                var buffered = screen || cam.screenBounds(worldRect, paintMargin)
+                var projected = buffered || cam.screenBounds(worldRect, candidateMargin)
+                if (projected) {
+                  var inViewport = !!screen
+                  var visible = !!buffered
+                  var screenCenterX = projected.x + projected.width / 2
+                  var screenCenterY = projected.y + projected.height / 2
+                  var distance = Math.abs(screenCenterX - W / 2) + Math.abs(screenCenterY - H / 2)
+                  candidates.push({
+                    key: key,
+                    laneId: ci,
+                    row: row,
+                    queueIndex: queueIndex,
+                    track: track,
+                    visible: visible,
+                    inViewport: inViewport,
+                    // 必须按真实屏幕投影区分屏内/缓冲/预取，不能让世界 AABB 外角抢占名额
+                    score: (inViewport ? -1e12 : visible ? -1e9 : 0) + distance
+                  })
+                  candidateKeys.add(key)
+                }
               }
             }
             row += 1
@@ -1466,14 +1483,26 @@
           }
         }
 
-        // 原版 tileLimit / wideTileLimit：可见卡片超过 tileLimit 时放宽到 min(wideTileLimit, 可见数 + 24)
+        // 焦点即使在屏外也必须保留；已存在于候选时同样提升优先级
+        if (keepFocus && keepFocus.key) {
+          for (var fi = 0; fi < candidates.length; fi += 1) {
+            if (candidates[fi].key !== keepFocus.key) continue
+            candidates[fi].score = -1e15
+            candidates[fi].visible = true
+            candidates[fi].inViewport = true
+            break
+          }
+        }
         var visibleCount = 0
+        var inViewportCount = 0
         for (var vi = 0; vi < candidates.length; vi += 1) {
           if (candidates[vi].visible) visibleCount += 1
+          if (candidates[vi].inViewport) inViewportCount += 1
         }
         var tileLimit = profile.tileLimit
         var limit = visibleCount > tileLimit ? Math.min(profile.wideTileLimit, visibleCount + 24) : tileLimit
-        limit = Math.min(limit, MAX_TILES_HARD)
+        // 数量预算只压缩屏外预取；强透视下真正屏内数量超预算时不能截掉整片可见卡片
+        limit = Math.max(inViewportCount, Math.min(limit, MAX_TILE_BUDGET))
         candidates.sort(function (a, b) {
           if (a.score !== b.score) return a.score - b.score
           return a.laneId - b.laneId || a.row - b.row
@@ -1485,7 +1514,7 @@
         })
         desiredKeys = new Set(desiredList.map(function (item) { return item.key }))
         lastCullAt = now
-        lastCullCamera = { x: panX, y: panY, scale: scaleNow, blend: blend }
+        lastCullCamera = { x: panX, y: panY, scale: scaleNow, blend: blend, matrix: cam.matrix.slice() }
         cullForced = false
       }
 
@@ -1529,10 +1558,10 @@
         record.width = geom.width
         record.height = geom.height
         record.z = record.focused ? 0 : Geo.sampleTween(record.liftTween, now)
-        record.corners = projectCard(cam, record)
+        record.corners = projectCard(cam, record, paintMargin)
         var bounds = record.screenBounds
-        record.paintVisible = !!record.corners && bounds.right >= -4 && bounds.left <= W + 4 &&
-          bounds.bottom >= -4 && bounds.top <= H + 4
+        record.paintVisible = !!record.corners && bounds.right >= -paintMargin && bounds.left <= W + paintMargin &&
+          bounds.bottom >= -paintMargin && bounds.top <= H + paintMargin
         if (record.focused && focusCardEl) {
           if (focusCardEl.parentNode !== plane) plane.appendChild(focusCardEl)
           positionOverlay(focusCardEl, record, true)

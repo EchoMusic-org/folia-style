@@ -604,7 +604,12 @@
       var offset = index * FLOATS
       var state = stateFor(item, entry, now, index)
       var ready = entry && entry.status === 'ready'
-      var colors = gradient(item.gradient)
+      // 强透视时屏内卡片可能超过全局渐变缓存上限，按数值记录缓存，避免每帧重新解析颜色
+      if (!state.gradientColors || state.gradientText !== item.gradient) {
+        state.gradientText = item.gradient
+        state.gradientColors = gradient(item.gradient)
+      }
+      var colors = state.gradientColors
       data.set([number(item.x, 0), number(item.y, 0), Math.max(0.001, number(item.width, 1)), Math.max(0.001, number(item.height, 1))], offset)
       data.set([number(item.z, 0), number(item.turn, 0) * Math.PI / 180, number(item.radius, 14), state.fade], offset + 4)
       data.set(ready ? entry.uv : [1, 1, 0, 0], offset + 8)
