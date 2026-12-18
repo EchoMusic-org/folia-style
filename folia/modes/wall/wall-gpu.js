@@ -9,7 +9,7 @@
   var STRIDE = FLOATS * 4
   var CONCURRENCY = 6
   var QUALITIES = {
-    ultra: { edge: 512, dpr: 2, cache: 256 },
+    ultra: { edge: 512, dpr: 2, cache: 512, prefetch: 256 },
     high: { edge: 448, dpr: 2, cache: 224 },
     medium: { edge: 384, dpr: 1.5, cache: 192 },
     low: { edge: 256, dpr: 1, cache: 160 },
@@ -242,7 +242,7 @@
     var quality = 'high'
     var edge = Math.min(QUALITIES.high.edge, device.limits.maxTextureDimension2D)
     var cacheLimit = QUALITIES.high.cache
-    // LRU 上限约束闲置封面；当前可见的唯一封面必须全部驻留，不能因缓存已满永久变成占位
+    // LRU 上限约束闲置封面；当前绘制和预取的唯一封面必须驻留，不能因缓存已满永久变成占位
     var liveTextureLimit = cacheLimit
     var pageLayers = Math.min(32, device.limits.maxTextureArrayLayers)
     var allocatedLayers = 0
@@ -514,6 +514,8 @@
       }).then(function () {
         if (!current(entry)) throw cancellation()
         entry.status = 'ready'
+        entry.readyAt = clock()
+        entry.prefetchedReady = entry.drawRefs === 0
       }).catch(function () {
         // 网络/解码失败只是继续显示 GPU 渐变占位；GPU 错误由 fail 通知入口
         if (current(entry)) {
@@ -534,7 +536,27 @@
     }
 
     function pump() {
-      if (destroyed || fatal || shared.error || !queue.length || inFlight.size >= CONCURRENCY) return
+      if (destroyed || fatal || shared.error || !queue.length) return
+      if (quality === 'ultra') {
+        // 每帧优先真实绘制，其余按本帧传入的接近视口顺序预取
+        queue.sort(function (a, b) {
+          var priority = (b.drawRefs > 0 ? 1 : 0) - (a.drawRefs > 0 ? 1 : 0)
+          return priority || (a.drawRefs > 0 ? 0 : a.prefetchOrder - b.prefetchOrder)
+        })
+        var waitingDraw = 0
+        queue.forEach(function (entry) { if (current(entry) && entry.status === 'queued' && entry.drawRefs > 0) waitingDraw += 1 })
+        var availableSoon = CONCURRENCY - inFlight.size
+        inFlight.forEach(function (entry) { if (entry.cancelled) availableSoon += 1 })
+        var preempt = Math.max(0, Math.min(CONCURRENCY, waitingDraw) - availableSoon)
+        inFlight.forEach(function (entry) {
+          if (preempt > 0 && current(entry) && entry.drawRefs === 0 && entry.status === 'loading') {
+            discard(entry)
+            preempt -= 1
+          }
+        })
+        // abort 只发出取消信号，必须等任务收尾真实移出 inFlight 后才能启动可见任务
+      }
+      if (inFlight.size >= CONCURRENCY) return
       checked(device, function () {
         while (queue.length && inFlight.size < CONCURRENCY) {
           var entry = queue[0]
@@ -546,11 +568,11 @@
       }).catch(fail)
     }
 
-    function touch(url) {
+    function touch(url, isDraw) {
       if (!url) return null
       var entry = entries.get(url)
       if (!entry) {
-        entry = { url: url, refs: 0, used: frameId, epoch: epoch, status: 'queued', page: null, layer: 0, uv: [1, 1, 0, 0], aspect: 1, cancelled: false }
+        entry = { url: url, refs: 0, drawRefs: 0, prefetchOrder: 0, used: frameId, epoch: epoch, status: 'queued', page: null, layer: 0, uv: [1, 1, 0, 0], aspect: 1, readyAt: 0, prefetchedReady: false, cancelled: false }
         entries.set(url, entry)
         queue.push(entry)
       } else if (entry.status === 'failed' && clock() >= entry.retryAt) {
@@ -558,6 +580,7 @@
         queue.push(entry)
       }
       entry.refs += 1
+      if (isDraw) entry.drawRefs += 1
       entry.used = frameId
       return entry
     }
@@ -594,8 +617,12 @@
       }
       if (state.url !== url) { state.url = url; state.texture = null }
       var texture = entry && entry.status === 'ready' ? entry : null
-      if (state.texture !== texture) { state.texture = texture; state.fadeStart = now }
-      state.fade = texture ? ease((now - state.fadeStart) / 440) : 0
+      if (state.texture !== texture) {
+        state.texture = texture
+        state.fadeStart = quality === 'ultra' && texture ? texture.readyAt : now
+      }
+      // 屏外已经完成上传的最高画质封面直接显示，其余加载仍保留原来的淡入
+      state.fade = texture ? (quality === 'ultra' && texture.prefetchedReady ? 1 : ease((now - state.fadeStart) / 440)) : 0
       state.used = frameId
       return state
     }
@@ -670,9 +697,22 @@
           }
           frameData.set([width, height, 0.5 / edge, 0], 16)
           device.queue.writeBuffer(uniform, 0, frameData)
-          entries.forEach(function (entry) { entry.refs = 0 })
+          entries.forEach(function (entry) { entry.refs = 0; entry.drawRefs = 0 })
           var textures = new Array(instances.length)
-          for (var i = 0; i < instances.length; i += 1) textures[i] = touch(String(instances[i].cover || ''))
+          for (var i = 0; i < instances.length; i += 1) textures[i] = touch(String(instances[i].cover || ''), true)
+          // 预取只登记 URL 引用，不创建卡片状态、绘制实例或 DOM；绘制 URL 不占额外预算
+          if (quality === 'ultra' && Array.isArray(settings.preloadCovers)) {
+            var preloadURLs = new Set()
+            var preloadCount = 0
+            for (var p = 0; p < settings.preloadCovers.length && preloadCount < profile.prefetch; p += 1) {
+              var url = String(settings.preloadCovers[p] || '')
+              var existing = entries.get(url)
+              if (!url || preloadURLs.has(url) || (existing && existing.drawRefs > 0)) continue
+              preloadURLs.add(url)
+              touch(url, false).prefetchOrder = preloadCount
+              preloadCount += 1
+            }
+          }
           var liveCovers = 0
           entries.forEach(function (entry) {
             if (entry.refs) liveCovers += 1
@@ -725,15 +765,22 @@
     function getStats() {
       var ready = 0
       var failed = 0
+      var prefetch = 0
+      var prefetchReady = 0
       entries.forEach(function (entry) {
         if (entry.status === 'ready') ready += 1
         if (entry.status === 'failed') failed += 1
+        if (entry.refs > 0 && entry.drawRefs === 0) {
+          prefetch += 1
+          if (entry.status === 'ready') prefetchReady += 1
+        }
       })
       return {
         destroyed: destroyed, errorCode: fatal ? fatal.code : null, quality: quality, dpr: dpr,
         textureSize: edge, cacheLimit: cacheLimit, liveTextureLimit: liveTextureLimit, pages: pages.length, layers: allocatedLayers,
         textureBytes: allocatedLayers * edge * edge * 4 + (blank ? 4 : 0),
         ready: ready, failed: failed, queued: queue.length, inFlight: inFlight.size,
+        prefetch: prefetch, prefetchReady: prefetchReady,
         instances: instanceCount, drawCalls: drawCalls
       }
     }

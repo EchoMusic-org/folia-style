@@ -18,6 +18,7 @@
   var ROAMING_GAP = 38
   var FOCUS_GAP = 8
   var MAX_TILE_BUDGET = 336
+  var ULTRA_PRELOAD_COVER_LIMIT = 256
   var CAMERA_PROJECTION_INDICES = [0, 1, 3, 4, 5, 7, 12, 13, 15]
   var PAINT_MAX_WIDTH = 520
   var SHADE_CACHE_LIMIT = 64
@@ -263,6 +264,7 @@
     var parallax = Geo.createParallax()
     var lastCamera = null
     var tracks = []
+    var hasCoverTracks = false
     var currentIndex = -1
     var pendingFocus = false
     var hasEverFocused = false
@@ -292,6 +294,8 @@
     var lastCullCamera = { x: 0, y: 0, scale: 0, blend: -1 }
     var cullForced = true
     var desiredList = []
+    // 封面预取与绘制集合分离，屏外预取不增加实例或 DOM
+    var preloadCandidates = []
     var desiredKeys = new Set()
     var shadeWorker = null
     var shadeWorkerUrl = ''
@@ -1398,12 +1402,18 @@
       if (needsCull) {
         cullRan = true
         var candidateMargin = paintMargin + profile.overscan * scaleNow
+        // 最高画质在额外约四分之三短边视口范围提前加载，不扩大 GPU 实际绘制范围
+        var preloadMargin = resolvedQuality === 'ultra' && hasCoverTracks
+          ? Math.max(candidateMargin, paintMargin * 2, Math.min(W, H) * 0.75)
+          : 0
+        var cullMargin = Math.max(candidateMargin, preloadMargin)
+        var nextPreloads = []
         var candidates = []
         var candidateKeys = new Set()
         var expansionMargin = 420
         for (var ci = 0; ci < LANE_COUNT; ci += 1) {
           var shape = shapes[ci]
-          var laneView = cam.viewportBounds(shape.x, shape.x + shape.width, candidateMargin, true)
+          var laneView = cam.viewportBounds(shape.x, shape.x + shape.width, cullMargin, true)
           if (!(laneView.width > 0 && laneView.height > 0)) continue
           var localMin = laneView.y + shape.offset - expansionMargin
           var localMax = laneView.y + laneView.height + shape.offset + expansionMargin
@@ -1439,6 +1449,17 @@
                 var screen = cam.screenBounds(worldRect, 0)
                 var buffered = screen || cam.screenBounds(worldRect, paintMargin)
                 var projected = buffered || cam.screenBounds(worldRect, candidateMargin)
+                if (preloadMargin > 0 && track) {
+                  var preloadCover = String(track.cover || track.coverUrl || '')
+                  if (preloadCover) {
+                    var preloadBounds = projected || cam.screenBounds(worldRect, preloadMargin)
+                    if (preloadBounds) {
+                      var edgeX = Math.max(0, -preloadBounds.x - preloadBounds.width, preloadBounds.x - W)
+                      var edgeY = Math.max(0, -preloadBounds.y - preloadBounds.height, preloadBounds.y - H)
+                      nextPreloads.push({ cover: preloadCover, distance: Math.hypot(edgeX, edgeY) })
+                    }
+                  }
+                }
                 if (projected) {
                   var inViewport = !!screen
                   var visible = !!buffered
@@ -1464,6 +1485,9 @@
             rowCount += 1
           }
         }
+
+        nextPreloads.sort(function (a, b) { return a.distance - b.distance })
+        preloadCandidates = nextPreloads
 
         // 聚焦卡片始终保留（即使被拖出视野外）
         var keepFocus = focusedMode && focus.key ? focus : collapsingFocus
@@ -1592,13 +1616,26 @@
         return b.depth - a.depth || a.laneId - b.laneId || a.row - b.row
       })
       hitList = instances
+      var preloadCovers = []
+      if (resolvedQuality === 'ultra') {
+        var requestedCovers = new Set()
+        for (var painted = 0; painted < instances.length; painted += 1) {
+          if (instances[painted].coverUrl) requestedCovers.add(instances[painted].coverUrl)
+        }
+        for (var preload = 0; preload < preloadCandidates.length && preloadCovers.length < ULTRA_PRELOAD_COVER_LIMIT; preload += 1) {
+          var preloadUrl = preloadCandidates[preload].cover
+          if (requestedCovers.has(preloadUrl)) continue
+          requestedCovers.add(preloadUrl)
+          preloadCovers.push(preloadUrl)
+        }
+      }
       renderer.render(cam, instances.map(function (record) {
         return {
           key: record.key, cover: record.coverUrl, gradient: record.gradient,
           x: record.x, y: record.y, width: record.width, height: record.height,
           z: record.z, turn: 0, radius: 14, active: record.active, focused: record.focused
         }
-      }), { width: W, height: H, quality: resolvedQuality, now: now })
+      }), { width: W, height: H, quality: resolvedQuality, now: now, preloadCovers: preloadCovers })
       dirty = false
     }
 
@@ -2315,12 +2352,14 @@
     // ===== 对外接口 =====
     function setTracks(list, index) {
       tracks = Array.isArray(list) ? list : []
+      hasCoverTracks = tracks.some(function (track) { return !!(track && (track.cover || track.coverUrl)) })
       currentIndex = index >= 0 && index < tracks.length ? Math.floor(index) : (tracks.length ? 0 : -1)
       if (!tracks.length) {
         if (focusedMode) collapseFocus(false)
         tiles.forEach(function (record) { removeTile(record) })
         tiles.clear()
         desiredList = []
+        preloadCandidates = []
         hitList = []
         setHover(null, null)
         desiredKeys = new Set()
@@ -2409,6 +2448,7 @@
       shadeCache.clear()
       shadeFailed.clear()
       desiredList = []
+      preloadCandidates = []
       desiredKeys = new Set()
       touchPointers.clear()
       pinch = null
