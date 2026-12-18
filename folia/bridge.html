@@ -1635,10 +1635,12 @@ function tick(now){
 
 // 暂停时降频续帧：暂停态仍需低频 tick（lumiere 适配器依赖暂停 tick 检测 seek 补帧、
 // 进度/时间控件也要继续走），但无需 60fps 满转；播放恢复后回到 rAF 链。
-// 场景 running 时例外：幕间/尘埃/颗粒需要连续帧，暂停也走 rAF。
+// 场景 running 时例外：幕间/尘埃/颗粒需要连续帧，暂停也走 rAF；
+// 照片墙同理，暂停时漂移与交互仍需满帧，不参与降频。
 var PAUSED_TICK_INTERVAL_MS=90;
 function scheduleNextFrame(){
-  if(S.isPlaying||previewData||(sceneHost&&sceneHost.isActive())){
+  var wallActive=activeMode&&activeMode.id==='wall';
+  if(S.isPlaying||previewData||wallActive||(sceneHost&&sceneHost.isActive())){
     requestAnimationFrame(tick);
   }else{
     setTimeout(function(){requestAnimationFrame(tick)},PAUSED_TICK_INTERVAL_MS);
