@@ -16,10 +16,11 @@
     '.fw-collage[data-dragging=true]{cursor:grabbing}',
     '.fw-collage:focus-visible{outline:none}',
     '.fw-viewport{position:absolute;inset:0;overflow:clip;pointer-events:none;border-radius:inherit}',
-    '.fw-plane{position:absolute;top:0;left:0;width:0;height:0;transform-origin:0 0;pointer-events:none;transform-style:preserve-3d;will-change:transform}',
-    '.fw-lane{position:absolute;top:0;left:0;height:0;transform-origin:0 0;pointer-events:none;transform-style:preserve-3d;will-change:transform}',
+    '.fw-plane{position:absolute;top:0;left:0;width:0;height:0;transform-origin:0 0;pointer-events:none;transform-style:preserve-3d}',
+    '.fw-lane{position:absolute;top:0;left:0;height:0;transform-origin:0 0;pointer-events:none;transform-style:preserve-3d}',
+    '.fw-collage[data-flat=true] .fw-plane,.fw-collage[data-flat=true] .fw-lane{transform-style:flat}',
     '.fw-edge{position:absolute;inset:0;z-index:2;pointer-events:none;border-radius:inherit;background:linear-gradient(rgba(0,0,0,.08),transparent 65px calc(100% - 40px),rgba(0,0,0,.125));box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}',
-    '.fw-tile{position:absolute;top:0;left:0;transform-origin:0 0;pointer-events:auto;overflow:hidden;border-radius:calc(14px / var(--roaming-paint-scale,1));background:radial-gradient(ellipse at 20% 10%,rgba(88,98,113,.66),transparent 75%),#272a30;color:#fff;container-type:size;contain:layout paint;isolation:isolate;cursor:pointer;will-change:transform,width,height;backface-visibility:hidden}',
+    '.fw-tile{position:absolute;top:0;left:0;transform-origin:0 0;pointer-events:auto;overflow:hidden;border-radius:calc(14px / var(--roaming-paint-scale,1));background:radial-gradient(ellipse at 20% 10%,rgba(88,98,113,.66),transparent 75%),#272a30;color:#fff;contain:layout paint;isolation:isolate;will-change:transform;cursor:pointer}',
     '.fw-tile[data-paint-visible=false]{visibility:hidden;content-visibility:hidden}',
     '.fw-collage[data-quality=minimal] .fw-tile *{transition:none!important;animation:none!important}',
     '.fw-poster{position:absolute;inset:0;border-radius:inherit;overflow:hidden;pointer-events:none}',
@@ -30,8 +31,8 @@
     '.fw-tile[data-focused=true] .fw-cover{filter:none}',
     '.fw-shade{position:absolute;inset:0;pointer-events:none;background:#060010;opacity:.1;transition:opacity .42s cubic-bezier(.22,1,.36,1)}',
     '.fw-tile[data-active=true] .fw-shade,.fw-tile[data-focused=true] .fw-shade{opacity:0}',
-    '.fw-face{position:absolute;inset:0;z-index:3;pointer-events:none;border-radius:inherit;overflow:hidden;opacity:0;transition:opacity .22s cubic-bezier(.22,1,.36,1);color:#fff}',
-    '.fw-tile[data-hover=true]:not([data-focused=true]) .fw-face{opacity:1;animation:fw-face-in .18s ease both}',
+    '.fw-face{position:absolute;inset:0;z-index:3;pointer-events:none;border-radius:inherit;overflow:hidden;container-type:size;display:none;opacity:0;transition:opacity .22s cubic-bezier(.22,1,.36,1);color:#fff}',
+    '.fw-tile[data-hover=true]:not([data-focused=true]) .fw-face{display:block;opacity:1;animation:fw-face-in .18s ease both}',
     '.fw-face-shade{position:absolute;inset:0;border-radius:inherit;overflow:hidden;pointer-events:none;background:rgba(4,8,18,.4)}',
     '.fw-face-shade:before,.fw-face-shade:after{content:"";position:absolute;inset:0}',
     '.fw-face-shade:before{-webkit-backdrop-filter:blur(3cqw);backdrop-filter:blur(3cqw);-webkit-mask-image:linear-gradient(180deg,transparent 60.8%,#000 80%);mask-image:linear-gradient(180deg,transparent 60.8%,#000 80%)}',
@@ -41,7 +42,8 @@
     '.fw-face-meta{position:absolute;left:clamp(12px,9.2cqw,36px);right:clamp(64px,34cqw,132px);bottom:clamp(12px,10cqw,38px);display:flex;flex-direction:column;gap:clamp(4px,2.6cqw,10px);z-index:1}',
     '.fw-face-meta strong{font-size:clamp(14px,7.5cqw,30px);font-weight:600;line-height:1.2;letter-spacing:-.01em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}',
     '.fw-face-meta span{color:rgba(255,255,255,.6);font-size:clamp(11px,4cqw,16px);line-height:1.3;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}',
-    '.fw-focus{position:absolute;inset:0;z-index:4;border-radius:inherit;overflow:hidden;pointer-events:none;color:#fff;container-type:size;background:#171b24;background-position:center;background-size:cover}',
+    '.fw-focus{position:absolute;inset:0;z-index:4;border-radius:inherit;overflow:hidden;pointer-events:none;color:#fff;container-type:size;background:#171b24;background-position:center;background-size:cover;transition:opacity .52s cubic-bezier(.22,1,.36,1)}',
+    '.fw-focus[data-leaving=true]{opacity:0;pointer-events:none}',
     '.fw-focus[data-has-cover=true]{background-color:transparent;background-image:none}',
     '.fw-focus-blur{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:blur(3cqw);transform:scale(1.06);-webkit-mask-image:linear-gradient(180deg,transparent 53.6%,#000 81%);mask-image:linear-gradient(180deg,transparent 53.6%,#000 81%);pointer-events:none;opacity:0}',
     '.fw-focus[data-has-cover=true] .fw-focus-blur{opacity:1}',
@@ -203,6 +205,7 @@
       focusBlur.alt = ''
       focusBlur.setAttribute('aria-hidden', 'true')
       focusBlur.draggable = false
+      focusBlur.decoding = 'async'
       focusBlur.addEventListener('error', function () {
         if (!currentFocusTrack) return
         focusCard.setAttribute('data-has-cover', 'false')

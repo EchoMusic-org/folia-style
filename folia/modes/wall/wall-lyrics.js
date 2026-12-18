@@ -5,6 +5,8 @@
   'use strict'
 
   var GraphemeTiming = window.FoliaGraphemeTiming
+  // 对齐上游聚焦歌词：逐字填充最多每 16ms 刷新一次（约 60fps），避免 165/180Hz 屏幕下每帧写样式触发绘制
+  var LYRIC_FILL_INTERVAL_MS = 16
 
   function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value))
@@ -52,6 +54,10 @@
     var currentSpans = []
     var currentTimings = []
     var scrollY = 0
+    var lastFillAt = 0
+    var layoutDirty = false
+    var lineEls = new Map()
+    var resizeObserver = null
 
     function clearSpans() {
       currentLineEl = null
@@ -64,11 +70,13 @@
       currentIndex = -2
       clearSpans()
       trackEl.innerHTML = ''
+      lineEls.clear()
       scrollY = 0
       trackEl.style.transform = 'translate3d(0,0,0)'
       windowEl.removeAttribute('data-overflow')
       windowEl.style.height = ''
       root.style.display = lines.length ? '' : 'none'
+      layoutDirty = true
     }
 
     function buildCurrentLine(line) {
@@ -88,28 +96,47 @@
     }
 
     function renderWindow(activeIndex) {
-      trackEl.innerHTML = ''
       clearSpans()
       if (!lines.length) return
       var start = activeIndex >= 0 ? Math.max(0, activeIndex - 2) : 0
       var end = activeIndex >= 0 ? Math.min(lines.length - 1, activeIndex + 2) : Math.min(lines.length - 1, 2)
+      // 复用行节点，仅当前行重建逐字 span，避免每次换行重建整窗 DOM
+      lineEls.forEach(function (_el, index) {
+        if (index < start || index > end) lineEls.delete(index)
+      })
+      var frag = document.createDocumentFragment()
       for (var i = start; i <= end; i += 1) {
-        var line = lines[i]
-        var p = document.createElement('p')
-        p.className = 'fw-focus-line'
+        var line = lines[i] || {}
+        var p = lineEls.get(i)
+        if (!p) {
+          p = document.createElement('p')
+          p.className = 'fw-focus-line'
+          lineEls.set(i, p)
+        }
         if (i === activeIndex) {
           p.setAttribute('data-role', 'current')
           p.setAttribute('data-started', 'false')
           var timeline = buildCurrentLine(line)
-          for (var s = 0; s < currentSpans.length; s += 1) p.appendChild(currentSpans[s])
-          if (!timeline.length) p.textContent = line.fullText || ''
+          p.textContent = ''
+          if (!timeline.length) {
+            p.textContent = line.fullText || ''
+          } else {
+            for (var s = 0; s < currentSpans.length; s += 1) p.appendChild(currentSpans[s])
+          }
           currentLineEl = p
         } else {
           if (i === activeIndex - 1) p.setAttribute('data-role', 'past')
           else if (i === activeIndex + 1) p.setAttribute('data-role', 'next')
-          p.textContent = (line && line.fullText) || ''
+          else p.removeAttribute('data-role')
+          p.removeAttribute('data-started')
+          p.textContent = line.fullText || ''
         }
-        trackEl.appendChild(p)
+        frag.appendChild(p)
+      }
+      if (trackEl.replaceChildren) trackEl.replaceChildren(frag)
+      else {
+        trackEl.innerHTML = ''
+        trackEl.appendChild(frag)
       }
     }
 
@@ -173,23 +200,33 @@
     function update(time, nextLines, activeIndex) {
       if (Array.isArray(nextLines) && nextLines !== lines) setLines(nextLines)
       if (!lines.length) {
-        root.style.display = 'none'
+        if (root.style.display !== 'none') root.style.display = 'none'
         return
       }
-      root.style.display = ''
+      if (root.style.display === 'none') root.style.display = ''
       var active = Math.floor(Number(activeIndex))
       if (!isFinite(active) || active < 0) active = -1
       if (active >= lines.length) active = lines.length - 1
       var indexChanged = active !== currentIndex
+      var nowPerf = typeof performance !== 'undefined' ? performance.now() : 0
       if (indexChanged) {
         var animateScroll = currentIndex !== -2
         currentIndex = active
         renderWindow(active)
         updateFill(time)
+        lastFillAt = nowPerf
+        layoutDirty = false
+        // 仅换行/尺寸变化时读取布局，避免每帧 clientHeight/offsetTop 触发同步布局
         applyScroll(animateScroll)
-      } else {
-        updateFill(time)
+        return
+      }
+      if (layoutDirty) {
+        layoutDirty = false
         applyScroll(false)
+      }
+      if (nowPerf - lastFillAt >= LYRIC_FILL_INTERVAL_MS) {
+        lastFillAt = nowPerf
+        updateFill(time)
       }
     }
 
@@ -197,14 +234,28 @@
       var value = Number(scale)
       if (!isFinite(value) || value <= 0) value = 1
       root.style.setProperty('--fw-font-scale', String(value))
+      layoutDirty = false
       applyScroll(false)
     }
 
     function destroy() {
+      if (resizeObserver) {
+        try { resizeObserver.disconnect() } catch (e) { /* 忽略 */ }
+      }
+      resizeObserver = null
       lines = []
       clearSpans()
+      lineEls.clear()
       trackEl.innerHTML = ''
       if (root.parentNode) root.parentNode.removeChild(root)
+    }
+
+    // 聚焦卡片形态/尺寸变化时只标记重算，由下一帧 update 统一处理，避免每帧强制同步布局
+    if (typeof ResizeObserver === 'function') {
+      resizeObserver = new ResizeObserver(function () {
+        if (lines.length) layoutDirty = true
+      })
+      resizeObserver.observe(root)
     }
 
     return {
