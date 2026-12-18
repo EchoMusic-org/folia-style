@@ -234,9 +234,10 @@
       'modes/diorama.js'
     ], globalName: 'FoliaModeDiorama', vendor: ['three'], order: 120, majorId: 'diorama' },
     { id: 'still', legacyIds: [], label: '静止', file: 'modes/still.js', globalName: 'FoliaModeStill', vendor: [], order: 130, majorId: 'still' },
-    // 照片墙（移植自 KUGOU-WAVE 首页漫游墙）：纯 DOM + CSS 3D，无第三方 vendor；
-    // 文件按依赖序加载：几何/相机 → 聚焦卡片歌词 → 场景引擎 → 模式入口
+    // 照片墙：仅 WebGPU 绘制卡片，CPU 命中检测 + 恒定 CSS 覆盖层，无第三方 vendor；
+    // 文件按依赖序加载：WebGPU → 几何/相机 → 聚焦卡片歌词 → 场景引擎 → 模式入口
     { id: 'wall', legacyIds: [], label: '照片墙', file: [
+      'modes/wall/wall-gpu.js',
       'modes/wall/wall-geometry.js',
       'modes/wall/wall-lyrics.js',
       'modes/wall/wall-scene.js',

@@ -99,7 +99,7 @@
       var probe = document.createElement('canvas')
       probe.width = 64
       probe.height = 40
-      var ctx = probe.getContext('2d')
+      var ctx = probe.getContext('2d', { willReadFrequently: true })
       ctx.drawImage(canvas, 0, 0, 64, 40)
       var data = ctx.getImageData(0, 0, 64, 40).data
       for (var i = 3; i < data.length; i += 4) {
@@ -114,6 +114,8 @@
   }
 
   function stageHasContent(stage) {
+    // 异步照片墙的初始化文字不是最终画面，超时按空舞台重试，不能缓存加载提示
+    if (stage.querySelector('.fw-root[data-gpu-state="initializing"]')) return false
     var canvases = stage.querySelectorAll('canvas')
     for (var i = 0; i < canvases.length; i += 1) {
       if (!canvasIsBlank(canvases[i])) return true
@@ -420,7 +422,11 @@
         if (rafId) cancelAnimationFrame(rafId)
         var node = null
         if (status === 'shown') {
-          try { node = freezeStage(stage) } catch (e) { node = null }
+          try {
+            // WebGPU 的交换纹理呈现后会清空；冻结前同步提交一帧，并在同一回调里立即复制位图
+            if (task.modeId === 'wall' && instance) instance.tick(Object.assign({}, frame, { dt: 0 }))
+            node = freezeStage(stage)
+          } catch (e) { node = null }
         }
         // 先让实例自己销毁（pixi/three 会正确丢上下文），再对仍存活的 canvas 兜底回收
         try { if (instance && instance.destroy) instance.destroy() } catch (e) { /* 忽略 */ }

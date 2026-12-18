@@ -1,5 +1,6 @@
-// 照片墙模式入口：把 KUGOU-WAVE 首页漫游墙（照片墙）复刻为 folia-style 歌词样式。
+// 照片墙模式入口：WebGPU 绘制卡片，CPU 命中检测，CSS 仅承载聚焦歌词与悬停覆盖层。
 // 场景与几何在 modes/wall/ 下拆分：
+//   wall-gpu.js      异步能力检测与 WebGPU 实例绘制（不支持时仅显示模式内提示）
 //   wall-geometry.js 列/行节律、队列映射与 3D 相机数学
 //   wall-lyrics.js   聚焦卡片同步歌词层（逐字填充、前后行淡显）
 //   wall-scene.js    照片墙场景引擎（漂移、聚焦/漫游两态 morph、拖拽缩放等）
@@ -11,28 +12,19 @@
   var DEFAULT_TUNING = { quality: 'auto', driftSpeed: 1, cardScale: 1, hoverLift: 12 }
 
   var STYLE_TEXT = [
-    '.fw-root{position:absolute;inset:0;overflow:hidden;pointer-events:auto;color:#fff;font-family:var(--lyric-font-family,"Inter","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif);-webkit-font-smoothing:antialiased;user-select:none;-webkit-user-select:none}',
+    '.fw-root{position:absolute;inset:0;overflow:hidden;container-type:size;pointer-events:auto;color:#fff;font-family:var(--lyric-font-family,"Inter","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif);-webkit-font-smoothing:antialiased;user-select:none;-webkit-user-select:none}',
     '.fw-collage{position:absolute;inset:0;overflow:hidden;cursor:grab;outline:none;touch-action:none;isolation:isolate;background:transparent}',
     '.fw-collage[data-dragging=true]{cursor:grabbing}',
     '.fw-collage:focus-visible{outline:none}',
-    '.fw-viewport{position:absolute;inset:0;overflow:clip;pointer-events:none;border-radius:inherit}',
-    '.fw-plane{position:absolute;top:0;left:0;width:0;height:0;transform-origin:0 0;pointer-events:none;transform-style:preserve-3d}',
-    '.fw-lane{position:absolute;top:0;left:0;height:0;transform-origin:0 0;pointer-events:none;transform-style:preserve-3d}',
-    '.fw-collage[data-flat=true] .fw-plane,.fw-collage[data-flat=true] .fw-lane{transform-style:flat}',
+    '.fw-canvas{position:absolute;inset:0;z-index:0;width:100%;height:100%;display:block;pointer-events:none}',
+    '.fw-overlay-plane{position:absolute;top:0;left:0;width:0;height:0;z-index:1;transform-origin:0 0;pointer-events:none;transform-style:preserve-3d}',
+    '.fw-collage[data-quality=minimal] .fw-overlay-plane,.fw-collage[data-quality=minimal] .fw-overlay-plane *{transition:none!important;animation:none!important}',
     '.fw-edge{position:absolute;inset:0;z-index:2;pointer-events:none;border-radius:inherit;background:linear-gradient(rgba(0,0,0,.08),transparent 65px calc(100% - 40px),rgba(0,0,0,.125));box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}',
-    '.fw-tile{position:absolute;top:0;left:0;transform-origin:0 0;pointer-events:auto;overflow:hidden;border-radius:calc(14px / var(--roaming-paint-scale,1));background:radial-gradient(ellipse at 20% 10%,rgba(88,98,113,.66),transparent 75%),#272a30;color:#fff;contain:layout paint;isolation:isolate;will-change:transform;cursor:pointer}',
-    '.fw-tile[data-paint-visible=false]{visibility:hidden;content-visibility:hidden}',
-    '.fw-collage[data-quality=minimal] .fw-tile *{transition:none!important;animation:none!important}',
-    '.fw-poster{position:absolute;inset:0;border-radius:inherit;overflow:hidden;pointer-events:none}',
-    '.fw-fallback{position:absolute;inset:0;display:block;background-position:center;background-size:cover}',
-    '.fw-cover{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .44s cubic-bezier(.22,1,.36,1),filter .42s cubic-bezier(.22,1,.36,1);pointer-events:none;display:block;filter:saturate(.92);-webkit-user-drag:none}',
-    '.fw-tile[data-cover-ready=true] .fw-cover{opacity:1}',
-    '.fw-tile[data-active=true] .fw-cover{filter:saturate(1.08) brightness(1.045)}',
-    '.fw-tile[data-focused=true] .fw-cover{filter:none}',
-    '.fw-shade{position:absolute;inset:0;pointer-events:none;background:#060010;opacity:.1;transition:opacity .42s cubic-bezier(.22,1,.36,1)}',
-    '.fw-tile[data-active=true] .fw-shade,.fw-tile[data-focused=true] .fw-shade{opacity:0}',
-    '.fw-face{position:absolute;inset:0;z-index:3;pointer-events:none;border-radius:inherit;overflow:hidden;container-type:size;display:none;opacity:0;transition:opacity .22s cubic-bezier(.22,1,.36,1);color:#fff}',
-    '.fw-tile[data-hover=true]:not([data-focused=true]) .fw-face{display:block;opacity:1;animation:fw-face-in .18s ease both}',
+    '.fw-status{position:absolute;inset:0;z-index:10;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:clamp(4px,1.5cqw,12px);padding:clamp(8px,4cqw,36px);box-sizing:border-box;text-align:center;overflow:auto;background:color-mix(in srgb,var(--fw-tint,#101420) 45%,#09090b);color:#fff}',
+    '.fw-status strong{max-width:100%;font-size:clamp(12px,3cqw,22px);font-weight:600;line-height:1.4;overflow-wrap:anywhere}',
+    '.fw-status p{max-width:36em;margin:0;font-size:clamp(10px,2cqw,16px);line-height:1.65;color:rgba(255,255,255,.72);overflow-wrap:anywhere}',
+    '.fw-face{position:absolute;inset:auto;top:0;left:0;z-index:3;transform-origin:0 0;pointer-events:none;border-radius:14px;overflow:hidden;container-type:size;display:none;opacity:0;transition:opacity .22s cubic-bezier(.22,1,.36,1);color:#fff}',
+    '.fw-face[data-hover=true]{display:block;opacity:1;animation:fw-face-in .18s ease both}',
     '.fw-face-shade{position:absolute;inset:0;border-radius:inherit;overflow:hidden;pointer-events:none;background:rgba(4,8,18,.4)}',
     '.fw-face-shade:before,.fw-face-shade:after{content:"";position:absolute;inset:0}',
     '.fw-face-shade:before{-webkit-backdrop-filter:blur(3cqw);backdrop-filter:blur(3cqw);-webkit-mask-image:linear-gradient(180deg,transparent 60.8%,#000 80%);mask-image:linear-gradient(180deg,transparent 60.8%,#000 80%)}',
@@ -42,7 +34,7 @@
     '.fw-face-meta{position:absolute;left:clamp(12px,9.2cqw,36px);right:clamp(64px,34cqw,132px);bottom:clamp(12px,10cqw,38px);display:flex;flex-direction:column;gap:clamp(4px,2.6cqw,10px);z-index:1}',
     '.fw-face-meta strong{font-size:clamp(14px,7.5cqw,30px);font-weight:600;line-height:1.2;letter-spacing:-.01em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}',
     '.fw-face-meta span{color:rgba(255,255,255,.6);font-size:clamp(11px,4cqw,16px);line-height:1.3;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}',
-    '.fw-focus{position:absolute;inset:0;z-index:4;border-radius:inherit;overflow:hidden;pointer-events:none;color:#fff;container-type:size;background:#171b24;background-position:center;background-size:cover;transition:opacity .52s cubic-bezier(.22,1,.36,1)}',
+    '.fw-focus{position:absolute;inset:auto;top:0;left:0;width:520px;z-index:4;transform-origin:0 0;border-radius:14px;overflow:hidden;pointer-events:none;color:#fff;container-type:size;background:#171b24;background-position:center;background-size:cover;transition:opacity .52s cubic-bezier(.22,1,.36,1)}',
     '.fw-focus[data-leaving=true]{opacity:0;pointer-events:none}',
     '.fw-focus[data-has-cover=true]{background-color:transparent;background-image:none}',
     '.fw-focus-blur{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:blur(3cqw);transform:scale(1.06);-webkit-mask-image:linear-gradient(180deg,transparent 53.6%,#000 81%);mask-image:linear-gradient(180deg,transparent 53.6%,#000 81%);pointer-events:none;opacity:0}',
@@ -111,6 +103,12 @@
     var host = null
     var rootEl = null
     var scene = null
+    // 场景接管之前的渲染器由入口回收；接管后仅由 scene.destroy 回收
+    var pendingRenderer = null
+    var ready = false
+    var generation = 0
+    var statusEl = null
+    var subtitleEl = null
     var focusCard = null
     var focusBlur = null
     var focusTitle = null
@@ -126,7 +124,7 @@
     var lastWeight = -1
     var lastQueueRef = null
     var lastQueueIndex = -2
-    var lastSingleKey = ''
+    var lastSingleKey = null
     var trackList = []
     var currentQueueIndex = -1
     var focusedIndex = -1
@@ -166,6 +164,8 @@
 
     function handleFocusChange(track, queueIndex) {
       focusedIndex = track ? queueIndex : -1
+      // 收起身份已解除，但旧封面和元信息要随覆盖层一起淡出，不能在 leaving 的首帧清空
+      if (!track && focusCard && focusCard.getAttribute('data-leaving') === 'true') return
       currentFocusTrack = track || null
       refreshFocusCard()
     }
@@ -195,7 +195,7 @@
       if (scene) scene.setTheme(theme || { accentColor: accentColor, secondaryColor: '#71717a', backgroundColor: backgroundColor })
     }
 
-    function buildFocusCard() {
+    function buildFocusCard(token) {
       focusCard = document.createElement('div')
       focusCard.className = 'fw-focus'
       focusCard.setAttribute('data-lyrics', 'closed')
@@ -207,7 +207,7 @@
       focusBlur.draggable = false
       focusBlur.decoding = 'async'
       focusBlur.addEventListener('error', function () {
-        if (!currentFocusTrack) return
+        if (!isCurrent(token) || !focusCard || !currentFocusTrack) return
         focusCard.setAttribute('data-has-cover', 'false')
         focusCard.style.backgroundImage = gradientFor(currentFocusTrack, 'focus')
       })
@@ -218,6 +218,7 @@
       magic.className = 'fw-focus-magic'
       magic.setAttribute('aria-hidden', 'true')
       lyricsView = window.FoliaWallLyrics.create()
+      lyricsView.setLines(lines)
       lyricsView.setFontScale(fontScale)
       var meta = document.createElement('div')
       meta.className = 'fw-focus-meta'
@@ -233,7 +234,7 @@
     }
 
     // 「回到当前播放」悬浮按钮：仅宿主页面/场景表面显示（预览舞台与缩略图不挂 UI）
-    function buildReturnButton() {
+    function buildReturnButton(token) {
       if (!isMainInteractiveHost()) return
       returnBtn = document.createElement('button')
       returnBtn.type = 'button'
@@ -273,7 +274,7 @@
       returnBtn.addEventListener('click', function (event) {
         event.preventDefault()
         event.stopPropagation()
-        if (scene) scene.returnToCurrent()
+        if (isCurrent(token) && ready && scene) scene.returnToCurrent()
       })
       rootEl.appendChild(returnBtn)
     }
@@ -286,7 +287,7 @@
         if (queue === lastQueueRef && index === lastQueueIndex) return
         lastQueueRef = queue
         lastQueueIndex = index
-        lastSingleKey = ''
+        lastSingleKey = null
         var list = []
         for (var i = 0; i < queue.length; i += 1) {
           var item = queue[i] || {}
@@ -322,7 +323,8 @@
     }
 
     function updateSubtitle(frameState) {
-      if (!window.FoliaSubtitleOverlay || !host) return
+      // 副字幕是全局单例，预览/缩略图不得更新主页面或其它实例的字幕
+      if (!window.FoliaSubtitleOverlay || !isMainInteractiveHost()) return
       var showText = frameState.showText !== false
       var activeLine = null
       var recentCompletedLine = null
@@ -347,24 +349,187 @@
         nextLines: nextLines,
         theme: theme
       })
+      var element = host.querySelector('.folia-subtitle-overlay')
+      if (element && element.parentNode === host) subtitleEl = element
+    }
+
+    function isCurrent(token) {
+      return mountedAlive && token === generation && !!rootEl
+    }
+
+    function destroyRenderer(renderer) {
+      if (!renderer) return
+      try { renderer.destroy() } catch (e) { /* 回收失败不影响其它模式 */ }
+    }
+
+    function hideOwnSubtitle() {
+      // 接口没有按实例销毁能力，只隐藏确实挂在本宿主且曾由本实例更新的字幕
+      if (subtitleEl && subtitleEl.parentNode === host && window.FoliaSubtitleOverlay) {
+        try { window.FoliaSubtitleOverlay.hide() } catch (e) { /* 忽略 */ }
+      }
+      subtitleEl = null
+    }
+
+    function releaseContent() {
+      ready = false
+      var previousScene = scene
+      scene = null
+      if (previousScene) {
+        try { previousScene.destroy() } catch (e) { /* 忽略 */ }
+      }
+      var renderer = pendingRenderer
+      pendingRenderer = null
+      destroyRenderer(renderer)
+      if (lyricsView) {
+        try { lyricsView.destroy() } catch (e) { /* 忽略 */ }
+        lyricsView = null
+      }
+      if (focusCard && focusCard.parentNode) focusCard.parentNode.removeChild(focusCard)
+      if (returnBtn && returnBtn.parentNode) returnBtn.parentNode.removeChild(returnBtn)
+      returnBtn = null
+      focusCard = null
+      focusBlur = null
+      focusTitle = null
+      focusArtist = null
+      currentFocusTrack = null
+      focusedIndex = -1
+    }
+
+    function showStatus(title, text) {
+      if (!rootEl) return
+      if (!statusEl) {
+        statusEl = document.createElement('div')
+        statusEl.className = 'fw-status'
+        statusEl.setAttribute('role', 'status')
+        statusEl.setAttribute('aria-live', 'polite')
+        rootEl.appendChild(statusEl)
+      }
+      statusEl.textContent = ''
+      var heading = document.createElement('strong')
+      heading.textContent = title
+      statusEl.appendChild(heading)
+      if (text) {
+        var body = document.createElement('p')
+        body.textContent = text
+        statusEl.appendChild(body)
+      }
+    }
+
+    function failMode(token, lost) {
+      if (!isCurrent(token)) return
+      // 先作废所有回调，避免 destroy 引发的设备丢失通知再次进入清理
+      generation += 1
+      releaseContent()
+      hideOwnSubtitle()
+      rootEl.textContent = ''
+      rootEl.setAttribute('data-gpu-state', 'unsupported')
+      statusEl = null
+      if (lost) {
+        showStatus('WebGPU 设备已丢失', '照片墙无法继续显示，请切换到其它模式。')
+      } else {
+        showStatus('当前设备不支持 WebGPU', '照片墙需要 WebGPU 才能渲染，当前设备或显卡驱动不支持。请在歌词样式中切换到其它模式。')
+      }
+      statusEl.className = 'fw-status fw-unsupported'
+    }
+
+    function resetQueue() {
+      lastQueueRef = null
+      lastQueueIndex = -2
+      lastSingleKey = null
+      trackList = []
+      currentQueueIndex = -1
+      focusedIndex = -1
+      lastIsPlaying = false
+      lastFrameTheme = null
+      lastWeight = -1
     }
 
     function mountMode(hostEl) {
+      if (mountedAlive || rootEl) destroy()
       ensureStyle()
+      mountedAlive = true
+      var token = ++generation
       host = hostEl
+      resetQueue()
       rootEl = document.createElement('div')
       rootEl.className = 'fw-root'
+      rootEl.setAttribute('data-gpu-state', 'initializing')
       hostEl.appendChild(rootEl)
-      buildFocusCard()
-      scene = window.FoliaWallScene.create(rootEl, {
-        tuning: TUNING,
-        gradientFor: gradientFor,
-        onFocusChange: handleFocusChange,
-        onTrackPick: handleTrackPick
-      })
-      scene.setFocusCard(focusCard)
-      buildReturnButton()
       applyTheme(theme)
+      showStatus('正在初始化照片墙…')
+      // 画布在能力检测期间保持游离，只有就绪的 scene 才能把它挂到 collage
+      var canvas = document.createElement('canvas')
+      canvas.className = 'fw-canvas'
+      canvas.setAttribute('aria-hidden', 'true')
+      Promise.resolve().then(function () {
+        if (!isCurrent(token)) return null
+        if (!window.FoliaWallGPU || typeof window.FoliaWallGPU.create !== 'function') {
+          throw new Error('照片墙 WebGPU 模块不可用')
+        }
+        return window.FoliaWallGPU.create(canvas, {
+          onLost: function () {
+            if (isCurrent(token)) failMode(token, true)
+          }
+        })
+      }).then(function (renderer) {
+        if (!isCurrent(token)) {
+          // 初始化完成前被销毁/重挂，晚到的设备不能留在后台
+          destroyRenderer(renderer)
+          return
+        }
+        if (!renderer) {
+          failMode(token, false)
+          return
+        }
+        pendingRenderer = renderer
+        if (!renderer.canvas || (renderer.hardwareInfo && renderer.hardwareInfo.fallback)) {
+          failMode(token, false)
+          return
+        }
+        buildFocusCard(token)
+        // create 同步接管渲染器；构造失败由入口回收，回调使本代失效则回收返回的场景
+        pendingRenderer = null
+        var nextScene = null
+        try {
+          nextScene = window.FoliaWallScene.create(rootEl, {
+            renderer: renderer,
+            tuning: TUNING,
+            gradientFor: gradientFor,
+            onFocusChange: function (track, queueIndex) {
+              if (isCurrent(token)) handleFocusChange(track, queueIndex)
+            },
+            onTrackPick: function (queueIndex) {
+              if (isCurrent(token) && ready) handleTrackPick(queueIndex)
+            }
+          })
+        } catch (e) {
+          destroyRenderer(renderer)
+          throw e
+        }
+        if (!isCurrent(token)) {
+          try { nextScene.destroy() } catch (e) { /* 忽略 */ }
+          return
+        }
+        scene = nextScene
+        pendingRenderer = null
+        scene.setFocusCard(focusCard)
+        // 回填初始化期间接收到的最新状态；首个就绪 tick 再正常同步队列
+        scene.setTuning(TUNING)
+        lyricsView.setLines(lines)
+        lyricsView.setFontScale(fontScale)
+        applyTheme(theme)
+        if (!isCurrent(token)) return
+        buildReturnButton(token)
+        if (statusEl && statusEl.parentNode) statusEl.parentNode.removeChild(statusEl)
+        statusEl = null
+        rootEl.setAttribute('data-gpu-state', 'ready')
+        ready = true
+      }).catch(function (error) {
+        if (!isCurrent(token)) return
+        // 设备在 ready 前丢失也使用独立文案；能力/适配器/上下文申请失败仍提示不支持
+        var lost = error && (error.code === 'WALL_GPU_LOST' || error.code === 'WALL_GPU_DEVICE_ERROR' || error.code === 'WALL_GPU_RENDER')
+        failMode(token, !!lost)
+      })
     }
 
     function setTheme(nextTheme) {
@@ -394,29 +559,44 @@
 
     // 原生触控板原始触点帧（宿主仅在照片墙激活时订阅并转发）：转交场景做双指平移与松手惯性
     function onTouchpadFrame(frame) {
-      if (!scene || !frame) return
+      if (!mountedAlive || !ready || !scene || !frame) return
       if (typeof scene.onTouchpadFrame === 'function') scene.onTouchpadFrame(frame)
     }
 
     function tick(frameState) {
-      if (!rootEl || !scene || !mountedAlive) return
+      if (!rootEl || !scene || !mountedAlive || !ready || !frameState) return
+      var token = generation
       lastIsPlaying = frameState.isPlaying === true
       if (frameState.theme && frameState.theme !== lastFrameTheme) {
         lastFrameTheme = frameState.theme
         applyTheme(frameState.theme)
       }
-      syncQueue(frameState)
-      scene.tick(frameState)
+      try {
+        syncQueue(frameState)
+        scene.tick(frameState)
+      } catch (e) {
+        failMode(token, true)
+        return
+      }
+      // render 的 onLost 可能在当前 tick 内同步清理场景，不再更新已销毁的覆盖层
+      if (!isCurrent(token) || !ready || !scene) return
       if (focusCard) {
         var frameLines = Array.isArray(frameState.lines) ? frameState.lines : []
         var hasLyrics = focusedIndex >= 0 && focusedIndex === currentQueueIndex && frameLines.length > 0
-        focusCard.setAttribute('data-lyrics', hasLyrics ? 'open' : 'closed')
-        if (lyricsView) {
-          if (hasLyrics) {
-            lyricsView.update(frameState.currentTime, frameLines, frameState.currentLineIndex)
-          } else if (lyricsView.el.style.display !== 'none') {
-            // 聚焦非当前曲目或无歌词时清空歌词层，避免停留上一首/当前播放歌曲的歌词
-            lyricsView.setLines([])
+        var leaving = focusCard.getAttribute('data-leaving') === 'true'
+        if (!leaving) {
+          if (focusedIndex < 0 && currentFocusTrack) {
+            currentFocusTrack = null
+            refreshFocusCard()
+          }
+          focusCard.setAttribute('data-lyrics', hasLyrics ? 'open' : 'closed')
+          if (lyricsView) {
+            if (hasLyrics) {
+              lyricsView.update(frameState.currentTime, frameLines, frameState.currentLineIndex)
+            } else if (lyricsView.el.style.display !== 'none') {
+              // 聚焦非当前曲目或无歌词时清空歌词层；收起中的旧内容则保留至淡出结束
+              lyricsView.setLines([])
+            }
           }
         }
         lines = frameLines
@@ -438,38 +618,20 @@
 
     function destroy() {
       mountedAlive = false
-      if (scene) {
-        try { scene.destroy() } catch (e) { /* 忽略 */ }
-        scene = null
-      }
-      if (lyricsView) {
-        try { lyricsView.destroy() } catch (e) { /* 忽略 */ }
-        lyricsView = null
-      }
+      generation += 1
+      releaseContent()
+      hideOwnSubtitle()
       if (rootEl && rootEl.parentNode) rootEl.parentNode.removeChild(rootEl)
       rootEl = null
-      returnBtn = null
-      focusCard = null
-      focusBlur = null
-      focusTitle = null
-      focusArtist = null
-      currentFocusTrack = null
-      lastQueueRef = null
-      lastQueueIndex = -2
-      lastSingleKey = ''
-      lines = []
-      if (window.FoliaSubtitleOverlay) {
-        try { window.FoliaSubtitleOverlay.destroy() } catch (e) { /* 忽略 */ }
-      }
+      statusEl = null
+      resetQueue()
       host = null
     }
 
     return {
       id: 'wall',
-      mount: function (hostEl) {
-        mountedAlive = true
-        mountMode(hostEl)
-      },
+      // 保持同步生命周期；WebGPU 的异步失败只在照片墙内部显示，不抛给注册表
+      mount: mountMode,
       setTheme: setTheme,
       setLines: setLines,
       setFontScale: setFontScale,

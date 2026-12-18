@@ -1,4 +1,5 @@
 // 照片墙场景引擎：移植自 KUGOU-WAVE 首页漫游墙（MusicHome 的 RoamingQueueCollage，drift 展示）。
+// 卡片由单个 WebGPU canvas 绘制；DOM 仅保留恒定的聚焦歌词与悬停卡面。
 // 保留原版的核心视觉与交互：
 //   - 无限列布局：36 列、方形卡片 Ce（漫游态，间隙 38）与变宽变高卡片（聚焦态，间隙 8）之间 morph；
 //   - 漂移：各列按 32px/s 的金比例扰动速度交替上下缓慢滚动，悬停列暂停并抬升卡片；
@@ -16,11 +17,9 @@
   var ROAMING_SCALE = 1.18
   var ROAMING_GAP = 38
   var FOCUS_GAP = 8
-  var HOVER_LIFT_FALLBACK = 12
   var MAX_TILES_HARD = 336
   var MAX_ROWS_PER_LANE = 28
   var PAINT_MAX_WIDTH = 520
-  var PAINT_MIN_WIDTH = 500
   var SHADE_CACHE_LIMIT = 64
   var SHADE_FAILED_LIMIT = 128
   var SHADE_TIMEOUT_MS = 3000
@@ -40,10 +39,6 @@
   var DOUBLE_CLICK_WINDOW_MS = 500
   var SINGLE_CLICK_FOCUS_DELAY_MS = 100
   var ROW_AVG_HEIGHT = 268
-  // 形态切换（聚焦/收起）期间的尺寸缓存容差：保持旧宽高并按缩放补偿精确视觉尺寸，减少逐帧布局写入
-  var LAYOUT_TWEEN_REF_MS = 260
-  var LAYOUT_DIM_TOLERANCE = 0.06
-
   // 视觉画质分档（对齐 KUGOU-WAVE ultra/high/medium/low/minimal 的墙面参数）
   var QUALITY_PROFILES = {
     ultra: {
@@ -67,33 +62,10 @@
       tilt: 0, depth: 0, hoverLift: 0, hoverPauseMs: 0, arrival: false, cullIntervalMs: 240
     }
   }
-  var QUALITY_IDS = ['ultra', 'high', 'medium', 'low', 'minimal']
 
   var DEFAULT_TUNING = { quality: 'auto', driftSpeed: 1, cardScale: 1, hoverLift: 12 }
 
-  // 运行环境硬件画像只探测一次（核心数/设备内存/WebGL 渲染器），临时 WebGL 上下文用完即释放
-  var cachedHardwareInfo = null
-  function detectHardwareInfo() {
-    if (cachedHardwareInfo) return cachedHardwareInfo
-    var info = { cores: null, memoryGb: null, renderer: '' }
-    try {
-      if (typeof navigator !== 'undefined') {
-        info.cores = Number.isFinite(Number(navigator.hardwareConcurrency)) ? Number(navigator.hardwareConcurrency) : null
-        info.memoryGb = Number.isFinite(Number(navigator.deviceMemory)) ? Number(navigator.deviceMemory) : null
-      }
-      var canvas = document.createElement('canvas')
-      var gl = canvas.getContext('webgl2') || canvas.getContext('webgl')
-      if (gl) {
-        var debugInfo = gl.getExtension('WEBGL_debug_renderer_info')
-        var renderer = debugInfo ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)
-        if (typeof renderer === 'string') info.renderer = renderer
-        var loseContext = gl.getExtension('WEBGL_lose_context')
-        if (loseContext) loseContext.loseContext()
-      }
-    } catch (e) { /* 探测失败按普通设备处理 */ }
-    cachedHardwareInfo = info
-    return info
-  }
+  // 硬件画像由已完成能力检测的 WebGPU 渲染器提供，不再创建其它图形上下文
 
   // 原版 Qe：按核心数/内存/显卡型号打分；软件渲染直接落 minimal
   function scoreHardwareQuality(hardware) {
@@ -106,8 +78,8 @@
     var score = 0
     if (hasCores) score += cores >= 12 ? 2 : cores >= 8 ? 1 : cores <= 4 ? -2 : 0
     if (hasMemory) score += memoryGb >= 16 ? 2 : memoryGb >= 8 ? 1 : memoryGb <= 4 ? -2 : 0
-    if (/swiftshader|llvmpipe|software rasterizer|microsoft basic render/.test(renderer)) return 'minimal'
-    if (/rtx|radeon rx|geforce (gtx|rtx)|apple m[1-9]|intel.*arc|arc\(tm\)/.test(renderer)) score += 2
+    if ((hardware && hardware.fallback) || /swiftshader|llvmpipe|software rasterizer|microsoft basic render/.test(renderer)) return 'minimal'
+    if (/rtx|radeon rx|geforce (gtx|rtx)|apple m[1-9]|intel.*arc|arc\(tm\)|nvidia.*(blackwell|ada|ampere|turing|pascal)|amd.*rdna/.test(renderer)) score += 2
     else if (/intel.*(hd|uhd) graphics|mali|adreno|powervr|iris (plus|xe)/.test(renderer)) score -= 2
     if (score >= 5) return 'ultra'
     if (score >= 3) return 'high'
@@ -117,11 +89,11 @@
   }
 
   // 原版 Ye：auto 时电池供电直接省电档，否则按硬件打分；指定档位则直接用
-  function resolveQualityProfile(qualityMode, onBattery) {
+  function resolveQualityProfile(qualityMode, onBattery, hardware) {
     var mode = String(qualityMode || 'auto')
     if (mode !== 'auto' && QUALITY_PROFILES[mode]) return mode
     if (onBattery) return 'minimal'
-    return scoreHardwareQuality(detectHardwareInfo())
+    return scoreHardwareQuality(hardware)
   }
 
   // 阴影栅格 Worker（内联 Blob 启动，避免 file:// 下独立 Worker 文件受路径限制）：
@@ -230,37 +202,29 @@
       if (window.matchMedia) reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     } catch (e) { /* 忽略 */ }
 
-    // ===== DOM 骨架 =====
+    // ===== 单个 GPU 画布与恒定数量的文字覆盖层 =====
+    var renderer = options.renderer
+    if (!renderer || !renderer.canvas) throw new Error('照片墙 WebGPU 渲染器尚未就绪')
     var collage = document.createElement('div')
     collage.className = 'fw-collage'
     collage.tabIndex = 0
     collage.setAttribute('role', 'region')
-    collage.setAttribute('aria-label', '照片墙')
-
-    var viewport = document.createElement('div')
-    viewport.className = 'fw-viewport'
+    collage.setAttribute('aria-label', '照片墙，可拖拽、缩放，单击聚焦，双击播放，右键切换形态')
+    collage.appendChild(renderer.canvas)
     var plane = document.createElement('div')
-    plane.className = 'fw-plane'
-    viewport.appendChild(plane)
-    collage.appendChild(viewport)
-
+    plane.className = 'fw-overlay-plane'
+    collage.appendChild(plane)
     var edge = document.createElement('div')
     edge.className = 'fw-edge'
     collage.appendChild(edge)
 
     var lanes = []
     for (var li = 0; li < LANE_COUNT; li += 1) {
-      var laneEl = document.createElement('div')
-      laneEl.className = 'fw-lane'
-      laneEl.setAttribute('data-lane-id', String(li))
-      plane.appendChild(laneEl)
       lanes.push({
         id: li,
-        el: laneEl,
         widthTween: Geo.makeTween(Geo.laneWidth(li)),
         phase: 0,
-        velocity: 0,
-        paint: null
+        velocity: 0
       })
     }
     root.appendChild(collage)
@@ -308,12 +272,17 @@
     var focusCardEl = null
     var focusCardLeaveTimer = null
     var expansions = []
+    // 仅保存可见卡片的数值状态，不保存卡片节点，不设对象复用池
     var tiles = new Map()
-    var tilePool = []
+    var hitList = []
+    var faceEl = null
+    var faceShadeEl = null
+    var faceTitle = null
+    var faceArtist = null
+    var faceRecord = null
     var laneTurns = new Map()
     var dirty = true
     var themeColors = { accent: '#8ea2ff', secondary: '#71717a', background: '#09090b' }
-    var qualityMode = 'auto'
     var resolvedQuality = 'ultra'
     var profile = QUALITY_PROFILES.ultra
     var batteryOnBattery = false
@@ -321,7 +290,6 @@
     var batteryChargingHandler = null
     var lastCullAt = -1e9
     var lastCullCamera = { x: 0, y: 0, scale: 0, blend: -1 }
-    var lastFlatPresentation = null
     var cullForced = true
     var desiredList = []
     var desiredKeys = new Set()
@@ -333,6 +301,7 @@
     var shadeUrlPending = new Map()
     var shadeCache = new Map()
     var shadeFailed = new Set()
+    var shadeTimers = new Set()
 
     function markDirty() {
       dirty = true
@@ -349,7 +318,7 @@
     }
 
     function applyQuality() {
-      var nextId = resolveQualityProfile(tuning.quality, batteryOnBattery)
+      var nextId = resolveQualityProfile(tuning.quality, batteryOnBattery, renderer.hardwareInfo)
       var nextProfile = QUALITY_PROFILES[nextId] || QUALITY_PROFILES.ultra
       var changed = resolvedQuality !== nextId || profile !== nextProfile
       resolvedQuality = nextId
@@ -405,7 +374,6 @@
         // 原版 setSize 首次布局：各列相位按 0.37 错开，铺满 1.6 屏的初始行范围
         lanes[i].phase = baseRows + spanRows * ((i * 0.37) % 1)
         lanes[i].velocity = 0
-        lanes[i].paint = null
         lanes[i].widthTween = Geo.makeTween(Geo.laneWidth(i))
       }
     }
@@ -618,13 +586,9 @@
 
     function tileScreenCenter(laneId, row) {
       var record = tiles.get(laneId + ':' + row)
-      if (!record || !record.el) return null
-      var rect = record.el.getBoundingClientRect()
-      var base = collage.getBoundingClientRect()
-      return {
-        x: rect.left + rect.width / 2 - base.left,
-        y: rect.top + rect.height / 2 - base.top
-      }
+      if (!record || !record.corners) return null
+      // 沿用旧包围盒中心语义，但直接由同源相机投影计算，无布局读回
+      return projectedCenter(record.corners)
     }
 
     function pickFocusRow(laneId, queueIndex, targetWorldY) {
@@ -880,11 +844,10 @@
       var bestDistance = Infinity
       tiles.forEach(function (record) {
         if (record.queueIndex !== idx) return
-        if (record.el.getAttribute('data-paint-visible') !== 'true') return
-        var rect = record.el.getBoundingClientRect()
-        var base = collage.getBoundingClientRect()
-        var dx = rect.left + rect.width / 2 - base.left - W / 2
-        var dy = rect.top + rect.height / 2 - base.top - H / 2
+        if (!record.paintVisible || !record.corners) return
+        var center = projectedCenter(record.corners)
+        var dx = center.x - W / 2
+        var dy = center.y - H / 2
         var distance = dx * dx + dy * dy
         if (distance < bestDistance) {
           bestDistance = distance
@@ -957,35 +920,7 @@
       markDirty()
     }
 
-    // ===== 列绘制（原版 xc：WAAPI 线性外推列位移，低帧率/暂停下仍平滑漂移） =====
-    function paintLane(lane, x, offset, velocity, timelineNow, animate) {
-      var previous = lane.paint
-      if (
-        previous && previous.animation && previous.x === x && previous.velocity === velocity &&
-        timelineNow >= previous.at && timelineNow - previous.at < 30000 &&
-        Math.abs(previous.offset + (previous.velocity * (timelineNow - previous.at)) / 1000 - offset) < 0.05
-      ) {
-        return
-      }
-      var transform = 'translate3d(' + x + 'px,' + (-offset) + 'px,0)'
-      if (lane.el.style.transform !== transform) lane.el.style.transform = transform
-      if (previous && previous.animation) {
-        try { previous.animation.cancel() } catch (e) { /* 忽略 */ }
-      }
-      if (!animate || !velocity || typeof lane.el.animate !== 'function') {
-        lane.paint = { x: x, offset: offset, velocity: 0, at: timelineNow, animation: null }
-        return
-      }
-      var endTransform = 'translate3d(' + x + 'px,' + (-(offset + (velocity * 60000) / 1000)) + 'px,0)'
-      var animation = lane.el.animate(
-        [{ transform: transform }, { transform: endTransform }],
-        { duration: 60000, easing: 'linear', fill: 'forwards' }
-      )
-      try { animation.startTime = timelineNow } catch (e) { /* 忽略 */ }
-      lane.paint = { x: x, offset: offset, velocity: velocity, at: timelineNow, animation: animation }
-    }
-
-    // ===== 卡片 DOM =====
+    // ===== GPU 占位渐变：颜色种子与旧卡片完全一致 =====
     function gradientFor(track, key) {
       if (options.gradientFor) {
         try {
@@ -1057,6 +992,7 @@
           var pendingUrls = []
           shadeUrlPending.forEach(function (callbacks, url) { pendingUrls.push(url) })
           shadeRequests.clear()
+          try { if (shadeWorker) shadeWorker.terminate() } catch (e) { /* 忽略 */ }
           shadeWorker = null
           for (var i = 0; i < pendingUrls.length; i += 1) flushShadeUrl(pendingUrls[i], '')
         }
@@ -1102,7 +1038,8 @@
         flushShadeUrl(coverUrl, '')
         return
       }
-      setTimeout(function () {
+      var timeout = setTimeout(function () {
+        shadeTimers.delete(timeout)
         if (!shadeRequests.has(requestId)) return
         shadeRequests.delete(requestId)
         if (!shadeFailed.has(coverUrl)) {
@@ -1113,9 +1050,10 @@
         }
         flushShadeUrl(coverUrl, '')
       }, SHADE_TIMEOUT_MS)
+      shadeTimers.add(timeout)
     }
 
-    // ===== 悬停卡面（按需创建并随卡片复用，离开仅由 CSS 隐藏） =====
+    // ===== 单实例悬停文字层与阴影缓存 =====
     function clearFaceShadeTimer(record) {
       if (record && record.shadeTimer) {
         clearTimeout(record.shadeTimer)
@@ -1123,328 +1061,88 @@
       }
     }
 
-    // 对齐上游 optics 延迟：悬停稳定 80ms 后才请求阴影栅格，快速划过卡片不堆积 Worker 任务
-    function scheduleFaceShade(record) {
-      if (!record) return
-      clearFaceShadeTimer(record)
-      var cover = record.coverUrl
-      if (!cover || !record.faceEl) return
-      if (shadeCache.has(cover)) {
-        requestFaceShade(record)
-        return
-      }
-      if (shadeFailed.has(cover) || shadeWorkerBroken) return
-      var timer = setTimeout(function () {
-        if (record.shadeTimer !== timer) return
-        record.shadeTimer = null
-        if (!record.faceEl || record.coverUrl !== cover || hoverKey !== record.key) return
-        requestFaceShade(record)
-      }, 80)
-      record.shadeTimer = timer
-    }
-
-    function updateFaceMeta(record) {
-      if (!record.faceEl) return
-      var track = record.track
-      var title = track && track.title ? String(track.title) : ''
-      var artist = track && track.artist ? String(track.artist) : ''
-      var displayTitle = title || '未知歌曲'
-      var displayArtist = artist || '未知歌手'
-      if (record.faceTitle.textContent !== displayTitle) record.faceTitle.textContent = displayTitle
-      if (record.faceTitle.title !== displayTitle) record.faceTitle.title = displayTitle
-      if (record.faceArtist.textContent !== displayArtist) record.faceArtist.textContent = displayArtist
-    }
-
     function applyShadeToFace(record, objectUrl) {
-      if (!record.faceEl || !record.faceShadeEl || !objectUrl) return
-      record.faceShadeEl.style.setProperty('--fw-shade-image', 'url("' + objectUrl.replace(/"/g, '%22') + '")')
-      record.faceShadeEl.setAttribute('data-shade-cache', 'ready')
+      if (!mounted || faceRecord !== record || !faceShadeEl || !objectUrl) return
+      faceShadeEl.style.setProperty('--fw-shade-image', 'url("' + objectUrl.replace(/"/g, '%22') + '")')
+      faceShadeEl.setAttribute('data-shade-cache', 'ready')
     }
 
     function requestFaceShade(record) {
       var cover = record.coverUrl
       if (!cover) return
       requestShade(cover, function (objectUrl) {
-        if (!record.faceEl || record.coverUrl !== cover || !objectUrl) return
+        if (record.coverUrl !== cover || hoverKey !== record.key) return
         applyShadeToFace(record, objectUrl)
       })
     }
 
-    function setCoverReady(record, ready) {
-      if (record.coverReady === ready) return
-      record.coverReady = ready
-      record.el.setAttribute('data-cover-ready', ready ? 'true' : 'false')
+    // 保留上游 80ms 悬停延迟与 133×133 PNG 缓存，快速扫过不产生阴影任务
+    function scheduleFaceShade(record) {
+      clearFaceShadeTimer(record)
+      if (!record || !record.coverUrl || faceRecord !== record) return
+      if (shadeCache.has(record.coverUrl)) {
+        requestFaceShade(record)
+        return
+      }
+      if (shadeFailed.has(record.coverUrl) || shadeWorkerBroken) return
+      var cover = record.coverUrl
+      record.shadeTimer = setTimeout(function () {
+        record.shadeTimer = null
+        if (!mounted || faceRecord !== record || hoverKey !== record.key || record.coverUrl !== cover) return
+        requestFaceShade(record)
+      }, 80)
     }
 
     function buildFace(record) {
-      if (record.faceEl) return
-      var face = document.createElement('div')
-      face.className = 'fw-face'
-      var faceShade = document.createElement('span')
-      faceShade.className = 'fw-face-shade'
-      faceShade.setAttribute('aria-hidden', 'true')
-      var meta = document.createElement('div')
-      meta.className = 'fw-face-meta'
-      var title = document.createElement('strong')
-      var artist = document.createElement('span')
-      meta.appendChild(title)
-      meta.appendChild(artist)
-      face.appendChild(faceShade)
-      face.appendChild(meta)
-      record.faceEl = face
-      record.faceShadeEl = faceShade
-      record.faceTitle = title
-      record.faceArtist = artist
-      updateFaceMeta(record)
-      record.el.appendChild(face)
+      if (!faceEl) {
+        faceEl = document.createElement('div')
+        faceEl.className = 'fw-face'
+        faceShadeEl = document.createElement('span')
+        faceShadeEl.className = 'fw-face-shade'
+        faceShadeEl.setAttribute('aria-hidden', 'true')
+        var meta = document.createElement('div')
+        meta.className = 'fw-face-meta'
+        faceTitle = document.createElement('strong')
+        faceArtist = document.createElement('span')
+        meta.appendChild(faceTitle)
+        meta.appendChild(faceArtist)
+        faceEl.appendChild(faceShadeEl)
+        faceEl.appendChild(meta)
+        plane.appendChild(faceEl)
+      }
+      if (faceRecord !== record) {
+        clearFaceShadeTimer(faceRecord)
+        faceRecord = record
+        faceShadeEl.removeAttribute('data-shade-cache')
+        faceShadeEl.style.removeProperty('--fw-shade-image')
+        faceTitle.textContent = record.track && record.track.title ? String(record.track.title) : '未知歌曲'
+        faceTitle.title = faceTitle.textContent
+        faceArtist.textContent = record.track && record.track.artist ? String(record.track.artist) : '未知歌手'
+        scheduleFaceShade(record)
+      }
+      faceEl.setAttribute('data-hover', 'true')
     }
 
-    function removeFace(record) {
-      if (!record.faceEl) return
-      if (record.faceEl.parentNode) record.faceEl.parentNode.removeChild(record.faceEl)
-      record.faceEl = null
-      record.faceShadeEl = null
-      record.faceTitle = null
-      record.faceArtist = null
+    function hideFace() {
+      clearFaceShadeTimer(faceRecord)
+      faceRecord = null
+      if (faceEl) faceEl.setAttribute('data-hover', 'false')
     }
 
-    // 创建卡片 DOM 节点与记录对象；复用池空时才调用
-    function createTile() {
-      var el = document.createElement('div')
-      el.className = 'fw-tile'
-
-      var poster = document.createElement('div')
-      poster.className = 'fw-poster'
-      var fallback = document.createElement('span')
-      fallback.className = 'fw-fallback'
-      fallback.setAttribute('aria-hidden', 'true')
-      var img = document.createElement('img')
-      img.className = 'fw-cover'
-      img.alt = ''
-      img.draggable = false
-      img.decoding = 'async'
-      var shade = document.createElement('span')
-      shade.className = 'fw-shade'
-      shade.setAttribute('aria-hidden', 'true')
-      poster.appendChild(fallback)
-      poster.appendChild(img)
-      poster.appendChild(shade)
-      el.appendChild(poster)
-
-      var record = {
-        key: '',
-        laneId: 0,
-        row: 0,
-        el: el,
-        img: img,
-        fallback: fallback,
-        fallbackSeed: '',
-        faceEl: null,
-        faceShadeEl: null,
-        faceTitle: null,
-        faceArtist: null,
-        shadeTimer: null,
-        track: null,
-        queueIndex: -1,
-        coverUrl: '',
-        failedCover: '',
-        coverReady: false,
-        liftTween: Geo.makeTween(0),
-        liftTarget: 0,
-        paintComposited: false,
-        paintVisible: false,
-        focusedFlag: false,
-        hoverFlag: false,
-        activeFlag: false,
-        compositedFlag: false,
-        hasLayout: false,
-        layoutComposite: false,
-        layoutWidth: 0,
-        layoutHeight: 0,
-        lastWidth: 220,
-        lastHeight: 220,
-        lastTransform: '',
-        lastPaintScale: '',
-        lastZIndex: '',
-        imgLoadHandler: null,
-        imgErrorHandler: null
-      }
-      record.imgLoadHandler = function () {
-        if (record.coverUrl && record.coverUrl === img.getAttribute('src')) {
-          setCoverReady(record, true)
-        }
-      }
-      record.imgErrorHandler = function () {
-        record.failedCover = record.coverUrl
-        setCoverReady(record, false)
-      }
-      img.addEventListener('load', record.imgLoadHandler)
-      img.addEventListener('error', record.imgErrorHandler)
-      return record
-    }
-
-    // 复用池取出一张卡片并重置为全新状态
-    function acquireTile(key, laneId, row) {
-      var record = tilePool.length ? tilePool.pop() : createTile()
-      record.key = key
-      record.laneId = laneId
-      record.row = row
-      record.track = null
-      record.queueIndex = -1
-      record.coverUrl = ''
-      record.failedCover = ''
-      record.coverReady = false
-      record.liftTween = Geo.makeTween(0)
-      record.liftTarget = 0
-      record.paintComposited = false
-      record.paintVisible = false
-      record.focusedFlag = false
-      record.hoverFlag = false
-      record.activeFlag = false
-      record.compositedFlag = false
-      record.hasLayout = false
-      record.layoutComposite = false
-      record.layoutWidth = 0
-      record.layoutHeight = 0
-      record.lastWidth = 220
-      record.lastHeight = 220
-      record.lastTransform = ''
-      record.lastPaintScale = ''
-      record.lastZIndex = ''
-      record.fallbackSeed = ''
-      record.fallback.style.backgroundImage = ''
-      clearFaceShadeTimer(record)
-      record.img.removeAttribute('src')
-      var el = record.el
-      el.setAttribute('data-tile-key', key)
-      el.setAttribute('data-lane', String(laneId))
-      el.setAttribute('data-row', String(row))
-      el.setAttribute('data-focused', 'false')
-      el.setAttribute('data-hover', 'false')
-      el.setAttribute('data-active', 'false')
-      el.setAttribute('data-cover-ready', 'false')
-      el.setAttribute('data-paint-visible', 'false')
-      el.setAttribute('data-roaming-composited', 'false')
-      el.removeAttribute('data-queue-index')
-      el.removeAttribute('data-track-id')
-      el.style.width = '220px'
-      el.style.height = '220px'
-      el.style.transform = 'translate3d(0,0,0)'
-      el.style.zIndex = ''
-      el.style.setProperty('--roaming-paint-scale', '1')
-      if (record.faceShadeEl) {
-        record.faceShadeEl.removeAttribute('data-shade-cache')
-        record.faceShadeEl.style.removeProperty('--fw-shade-image')
-      }
-      return record
-    }
-
-    // 回收卡片节点：移出文档并清空数据源，放回复用池，避免反复创建/销毁 DOM 与图片加载器
-    function releaseTile(record) {
-      if (!record) return
-      clearFaceShadeTimer(record)
-      if (record.el.parentNode) record.el.parentNode.removeChild(record.el)
-      record.img.removeAttribute('src')
-      record.coverUrl = ''
-      record.failedCover = ''
-      record.track = null
-      record.queueIndex = -1
-      record.coverReady = false
-      record.paintVisible = false
-      record.focusedFlag = false
-      record.hoverFlag = false
-      record.activeFlag = false
-      record.el.setAttribute('data-cover-ready', 'false')
-      record.el.setAttribute('data-focused', 'false')
-      record.el.setAttribute('data-hover', 'false')
-      record.el.setAttribute('data-active', 'false')
-      record.el.setAttribute('data-paint-visible', 'false')
-      record.el.removeAttribute('data-queue-index')
-      record.el.removeAttribute('data-track-id')
-      if (record.el.style.zIndex) record.el.style.zIndex = ''
-      if (record.faceShadeEl) {
-        record.faceShadeEl.removeAttribute('data-shade-cache')
-        record.faceShadeEl.style.removeProperty('--fw-shade-image')
-      }
-      if (tilePool.length < MAX_TILES_HARD) {
-        tilePool.push(record)
-      } else {
-        disposeTile(record)
-      }
-    }
-
-    // 彻底销毁单个卡片（仅在销毁场景或复用池溢出时调用）
-    function disposeTile(record) {
-      if (!record) return
-      clearFaceShadeTimer(record)
-      removeFace(record)
-      if (record.el.parentNode) record.el.parentNode.removeChild(record.el)
-      if (record.img) {
-        if (record.imgLoadHandler) record.img.removeEventListener('load', record.imgLoadHandler)
-        if (record.imgErrorHandler) record.img.removeEventListener('error', record.imgErrorHandler)
-        record.img.removeAttribute('src')
-      }
-    }
-
-    function bindTileTrack(record, track, queueIndex) {
-      record.track = track
-      record.queueIndex = queueIndex
-      record.el.setAttribute('data-queue-index', String(queueIndex))
-      record.el.setAttribute('data-track-id', track ? String(track.id || '') : '')
-      if (record.faceEl) updateFaceMeta(record)
-      var cover = track && (track.cover || track.coverUrl) ? String(track.cover || track.coverUrl) : ''
-      if (cover !== record.coverUrl) {
-        record.coverUrl = cover
-        record.failedCover = ''
-        setCoverReady(record, false)
-        if (cover) {
-          record.img.src = cover
-        } else {
-          record.img.removeAttribute('src')
-        }
-        if (record.faceShadeEl) {
-          record.faceShadeEl.removeAttribute('data-shade-cache')
-          record.faceShadeEl.style.removeProperty('--fw-shade-image')
-        }
-        if (record.faceEl && hoverKey === record.key) scheduleFaceShade(record)
-      } else if (cover && record.failedCover === cover) {
-        setCoverReady(record, false)
-      }
-      var fallbackKey = (track ? track.id || track.title || '' : '') + '|' + record.key
-      if (record.fallbackSeed !== fallbackKey) {
-        record.fallbackSeed = fallbackKey
-        record.fallback.style.backgroundImage = gradientFor(track, record.key)
-      }
-    }
-
-    // 移除卡片（转入复用池）
+    // GPU 卡片只保存数值状态，移出裁剪集合时直接删除，不建立 DOM/对象复用池
     function removeTile(record) {
-      releaseTile(record)
+      if (!record) return
+      clearFaceShadeTimer(record)
+      if (faceRecord === record) hideFace()
     }
 
-    // ===== 悬浮 =====
     function setHover(key, laneId) {
       if (hoverKey === key) return
-      var oldRecord = hoverKey ? tiles.get(hoverKey) : null
-      if (oldRecord) {
-        clearFaceShadeTimer(oldRecord)
-        oldRecord.hoverFlag = false
-        oldRecord.activeFlag = false
-        oldRecord.el.setAttribute('data-hover', 'false')
-        oldRecord.el.setAttribute('data-active', 'false')
-      }
+      hideFace()
       hoverKey = key || null
       hoverLaneId = laneId === undefined || laneId === null ? null : laneId
-      var newRecord = key ? tiles.get(key) : null
-      if (newRecord) {
-        var isFocus = focusedMode && focus.key === key
-        if (!isFocus && !newRecord.faceEl) buildFace(newRecord)
-        newRecord.hoverFlag = !isFocus
-        newRecord.activeFlag = !isFocus
-        newRecord.el.setAttribute('data-hover', isFocus ? 'false' : 'true')
-        newRecord.el.setAttribute('data-active', isFocus ? 'false' : 'true')
-        if (!isFocus) scheduleFaceShade(newRecord)
-      }
+      var record = key ? tiles.get(key) : null
+      if (record && !(focusedMode && focus.key === key)) buildFace(record)
       markDirty()
     }
 
@@ -1452,28 +1150,69 @@
       return Math.max(0, Number(tuning.hoverLift) || 0) * (profile.hoverLift / 12)
     }
 
-    // 布局补间进度（0~1）：对齐上游 ft()，形态切换期间用旧尺寸加 transform 缩放补偿减少布局写入
-    function layoutTransitionProgress(now) {
-      var remaining = 0
-      var consider = function (tween) {
-        if (!tween || !(tween.duration > 0)) return
-        var rest = tween.start + tween.duration - now
-        if (rest > remaining) remaining = rest
-      }
-      consider(morphTween)
-      for (var i = 0; i < LANE_COUNT; i += 1) consider(lanes[i].widthTween)
-      for (var j = 0; j < expansions.length; j += 1) consider(expansions[j].tween)
-      if (remaining <= 0) return 0
-      return Math.min(1, remaining / LAYOUT_TWEEN_REF_MS)
+    // 覆盖层与 GPU 使用同一个世界矩形和相机；聚焦歌词保持 520px 合成布局
+    function positionOverlay(element, record, focusLayer) {
+      if (!element) return
+      var scale = focusLayer ? record.width / PAINT_MAX_WIDTH : 1
+      var width = focusLayer ? PAINT_MAX_WIDTH : record.width
+      var height = record.height / scale
+      var widthText = width.toFixed(3) + 'px'
+      var heightText = height.toFixed(3) + 'px'
+      if (element.style.width !== widthText) element.style.width = widthText
+      if (element.style.height !== heightText) element.style.height = heightText
+      var transform = 'translate3d(' + record.x.toFixed(3) + 'px,' + record.y.toFixed(3) + 'px,' + record.z.toFixed(3) + 'px)'
+      if (focusLayer) transform += ' scale(' + scale.toFixed(6) + ')'
+      if (element.style.transform !== transform) element.style.transform = transform
+      var radius = (14 / scale).toFixed(3) + 'px'
+      if (element.style.borderRadius !== radius) element.style.borderRadius = radius
     }
 
-    // 对齐上游 pc()：变化在容差内时保持旧尺寸（配合 scale 补偿精确视觉尺寸）
-    function holdTileDimension(previous, next, tolerance) {
-      if (tolerance > 0 && previous !== undefined && previous > 0 &&
-        Math.abs(next / previous - 1) <= tolerance) {
-        return previous
+    function projectedCenter(corners) {
+      var xs = corners.map(function (point) { return point.x })
+      var ys = corners.map(function (point) { return point.y })
+      return {
+        x: (Math.min.apply(null, xs) + Math.max.apply(null, xs)) / 2,
+        y: (Math.min.apply(null, ys) + Math.max.apply(null, ys)) / 2
       }
-      return next
+    }
+
+    function projectCard(cam, record) {
+      var points = [
+        { x: record.x, y: record.y, z: record.z },
+        { x: record.x + record.width, y: record.y, z: record.z },
+        { x: record.x + record.width, y: record.y + record.height, z: record.z },
+        { x: record.x, y: record.y + record.height, z: record.z }
+      ]
+      var corners = []
+      var depth = 0
+      for (var i = 0; i < points.length; i += 1) {
+        var point = cam.project(points[i])
+        if (!point || point.w <= 0.04 || !isFinite(point.x) || !isFinite(point.y)) return null
+        depth += point.w
+        corners.push(point)
+      }
+      record.depth = depth / 4
+      var xs = corners.map(function (point) { return point.x })
+      var ys = corners.map(function (point) { return point.y })
+      record.screenBounds = {
+        left: Math.min.apply(null, xs), right: Math.max.apply(null, xs),
+        top: Math.min.apply(null, ys), bottom: Math.max.apply(null, ys)
+      }
+      return corners
+    }
+
+    function pointInCard(point, corners) {
+      var sign = 0
+      for (var i = 0; i < corners.length; i += 1) {
+        var a = corners[i]
+        var b = corners[(i + 1) % corners.length]
+        var cross = (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x)
+        if (Math.abs(cross) < 1e-5) continue
+        var nextSign = cross > 0 ? 1 : -1
+        if (sign && sign !== nextSign) return false
+        sign = nextSign
+      }
+      return sign !== 0
     }
 
     // ===== 相机 =====
@@ -1503,17 +1242,6 @@
       dt = Math.max(0, Math.min(0.1, dt))
       var blend = Geo.sampleTween(morphTween, now)
       pruneExpansions(now)
-      var layoutProgress = layoutTransitionProgress(now)
-      // 对齐上游 flat/drift 两种呈现：flat 才用 preserve-3d + WAAPI 列位移；
-      // drift 与形态切换期间用 JS 更新列位移，避免 3D 相机变化时大量合成层逐帧重新栅格化
-      var flatPresentation = blend >= 0.999
-      // 形态切换/聚焦期间先展平 3D 上下文（相机 3D 矩阵仍作用于平面整体），避免多张卡片作为独立 3D 层随相机缩放逐帧重新栅格化
-      var flatTransform = flatPresentation || layoutProgress > 0.0001
-      if (lastFlatPresentation !== flatTransform) {
-        lastFlatPresentation = flatTransform
-        collage.setAttribute('data-flat', flatTransform ? 'true' : 'false')
-      }
-
       if (dt > 0 && profile.animate) parallax.advance(dt)
 
       // 列漂移速度：聚焦列、悬停列、有展开中的列暂停，其余按交替方向缓慢漂移；省电档不动
@@ -1634,7 +1362,7 @@
         roamCamera = { panX: panX, panY: panY, zoom: zoom }
       }
 
-      // 世界可见矩形（用于裁剪与 content-visibility 可见性判定）
+      // 世界可见矩形：沿用旧裁剪预算，实际可见性由同源相机投影计算
       var minLaneX = Infinity
       var maxLaneX = -Infinity
       for (var mi = 0; mi < LANE_COUNT; mi += 1) {
@@ -1762,158 +1490,102 @@
       }
 
       var activeFocusKey = focusedMode && focus.key ? focus.key : (collapsingFocus ? collapsingFocus.key : '')
-      // 同步卡片节点与几何（每帧只更新视口内/悬停/聚焦卡片；屏外 overscan 卡片仅维护可见标记，大幅减少样式与布局写入）
+      var instances = []
       for (var di = 0; di < desiredList.length; di += 1) {
         var item = desiredList[di]
         var itemShape = shapes[item.laneId]
         if (!itemShape) continue
-        var tileGeom = tileGeometry(item.laneId, item.row, itemShape, now)
-        var tileTop = tileGeom.y - itemShape.offset
-        var tileBottom = tileTop + tileGeom.height
-        var tileLeft = itemShape.x
-        var tileRight = tileLeft + itemShape.width
-        var inViewport = tileTop <= view.y + view.height + 4 && tileBottom >= view.y - 4 &&
-          tileRight >= view.x - 4 && tileLeft <= view.x + view.width + 4
+        var geom = tileGeometry(item.laneId, item.row, itemShape, now)
         var record = tiles.get(item.key)
         if (!record) {
-          record = acquireTile(item.key, item.laneId, item.row)
+          record = {
+            key: item.key, laneId: item.laneId, row: item.row,
+            liftTween: Geo.makeTween(0), liftTarget: 0, shadeTimer: null,
+            track: null, queueIndex: -1, coverUrl: '', gradient: ''
+          }
           tiles.set(item.key, record)
         }
-        if (record.el.parentNode !== lanes[item.laneId].el) {
-          lanes[item.laneId].el.appendChild(record.el)
-        }
-        if (record.track !== item.track || record.queueIndex !== item.queueIndex) {
-          bindTileTrack(record, item.track, item.queueIndex)
-        }
-        var isFocused = activeFocusKey !== '' && activeFocusKey === item.key
-        var isHovered = hoverKey === item.key && !isFocused
-        // 屏外卡片（含 overscan 内）跳过渲染：原版 data-paint-visible + content-visibility
-        var paintVisible = isFocused || isHovered || inViewport
-        if (record.paintVisible !== paintVisible) {
-          record.paintVisible = paintVisible
-          record.el.setAttribute('data-paint-visible', paintVisible ? 'true' : 'false')
-        }
-        if (record.focusedFlag !== isFocused) {
-          record.focusedFlag = isFocused
-          record.el.setAttribute('data-focused', isFocused ? 'true' : 'false')
-        }
-        if (record.hoverFlag !== isHovered) {
-          record.hoverFlag = isHovered
-          record.el.setAttribute('data-hover', isHovered ? 'true' : 'false')
-        }
-        if (record.activeFlag !== isHovered) {
-          record.activeFlag = isHovered
-          record.el.setAttribute('data-active', isHovered ? 'true' : 'false')
-        }
-        if (isFocused && focusCardEl && focusCardEl.parentNode !== record.el) {
-          record.el.appendChild(focusCardEl)
-        }
-        // 悬停卡面按需创建并随卡片缓存，不再反复移除/重建带 backdrop-filter 的 DOM
-        if (isHovered) {
-          if (!record.faceEl) {
+        var trackChanged = record.track !== item.track
+        record.track = item.track
+        record.queueIndex = item.queueIndex
+        var cover = item.track ? String(item.track.cover || item.track.coverUrl || '') : ''
+        if (record.coverUrl !== cover || trackChanged) {
+          record.coverUrl = cover
+          record.gradient = gradientFor(item.track, item.key)
+          if (faceRecord === record) {
+            hideFace()
             buildFace(record)
-            scheduleFaceShade(record)
           }
         }
-        if (!paintVisible) continue
-        var targetLift = isHovered ? effectiveHoverLift() : 0
-        if (isFocused) targetLift = 0
+        record.focused = activeFocusKey !== '' && activeFocusKey === item.key
+        record.active = hoverKey === item.key && !record.focused
+        var targetLift = record.active ? effectiveHoverLift() : 0
         if (record.liftTarget !== targetLift) {
           record.liftTarget = targetLift
           record.liftTween = Geo.retargetTween(record.liftTween, targetLift, now, animDuration(Geo.HOVER_LIFT_MS))
         }
-        var lift = isFocused ? 0 : Geo.sampleTween(record.liftTween, now)
-        var naturalWidth = itemShape.width
-        var naturalHeight = tileGeom.height
-        // 低分辨率合成（原版 mc）：聚焦且封面就绪的卡片始终保持 520 布局宽度再 transform 缩放，
-        // 收起/切入过程中尺寸变化不再触发焦点卡内部 cqw 布局重排
-        var hasCover = record.coverReady && !!record.coverUrl
-        var composite = isFocused && hasCover
-        record.paintComposited = composite
-        var compositeScale = composite ? naturalWidth / PAINT_MAX_WIDTH : 1
-        // 对齐上游 mc()：形态切换期间非聚焦卡片宽高在 6% 容差内保持旧值，用 transform scale 补偿精确视觉尺寸，
-        // 避免每帧批量写 width/height 触发整墙布局；聚焦卡片保持精确尺寸保证歌词排版不缩放变形
-        var tolerance = isFocused ? 0 : layoutProgress * LAYOUT_DIM_TOLERANCE
-        var prevWidth = record.hasLayout && record.layoutComposite === composite ? record.layoutWidth : undefined
-        var prevHeight = record.hasLayout && record.layoutComposite === composite ? record.layoutHeight : undefined
-        var targetPaintWidth = composite ? PAINT_MAX_WIDTH : naturalWidth
-        var targetPaintHeight = composite ? naturalHeight / compositeScale : naturalHeight
-        var paintWidth = holdTileDimension(prevWidth, targetPaintWidth, tolerance)
-        var paintHeight = holdTileDimension(prevHeight, targetPaintHeight, tolerance)
-        record.hasLayout = true
-        record.layoutComposite = composite
-        record.layoutWidth = paintWidth
-        record.layoutHeight = paintHeight
-        var scaleX = composite ? compositeScale : naturalWidth / Math.max(0.01, paintWidth)
-        var scaleY = naturalHeight / Math.max(0.01, paintHeight)
-        var transform = 'translate3d(0,' + tileGeom.y.toFixed(2) + 'px,' + lift.toFixed(2) + 'px)'
-        if (Math.abs(scaleX - scaleY) < 1e-4) {
-          if (Math.abs(scaleX - 1) > 1e-4) transform += ' scale(' + scaleX.toFixed(5) + ')'
-        } else {
-          transform += ' scale(' + scaleX.toFixed(5) + ',' + scaleY.toFixed(5) + ')'
+        record.x = itemShape.x
+        record.y = geom.y - itemShape.offset
+        record.width = geom.width
+        record.height = geom.height
+        record.z = record.focused ? 0 : Geo.sampleTween(record.liftTween, now)
+        record.corners = projectCard(cam, record)
+        var bounds = record.screenBounds
+        record.paintVisible = !!record.corners && bounds.right >= -4 && bounds.left <= W + 4 &&
+          bounds.bottom >= -4 && bounds.top <= H + 4
+        if (record.focused && focusCardEl) {
+          if (focusCardEl.parentNode !== plane) plane.appendChild(focusCardEl)
+          positionOverlay(focusCardEl, record, true)
         }
-        if (Math.abs(record.lastWidth - paintWidth) > 0.02) {
-          record.lastWidth = paintWidth
-          record.el.style.width = paintWidth.toFixed(2) + 'px'
+        if (record.active) {
+          buildFace(record)
+          positionOverlay(faceEl, record, false)
         }
-        if (Math.abs(record.lastHeight - paintHeight) > 0.02) {
-          record.lastHeight = paintHeight
-          record.el.style.height = paintHeight.toFixed(2) + 'px'
-        }
-        if (record.lastTransform !== transform) {
-          record.lastTransform = transform
-          record.el.style.transform = transform
-        }
-        var paintScaleText = compositeScale.toFixed(4)
-        if (record.lastPaintScale !== paintScaleText) {
-          record.lastPaintScale = paintScaleText
-          record.el.style.setProperty('--roaming-paint-scale', paintScaleText)
-        }
-        if (record.compositedFlag !== composite) {
-          record.compositedFlag = composite
-          record.el.setAttribute('data-roaming-composited', composite ? 'true' : 'false')
-        }
-        var zIndex = isFocused ? '7' : ''
-        if (record.lastZIndex !== zIndex) {
-          record.lastZIndex = zIndex
-          record.el.style.zIndex = zIndex
-        }
+        if (!record.paintVisible && !record.focused && !record.active) continue
+        if (!record.corners) continue
+        instances.push(record)
       }
 
-      // 移除裁剪集合之外的旧卡片（仅重算裁剪后执行），节点回收到复用池
       if (cullRan) {
         var staleKeys = []
         tiles.forEach(function (record, key) {
           if (!desiredKeys.has(key)) staleKeys.push(key)
         })
         for (var si = 0; si < staleKeys.length; si += 1) {
-          var stale = tiles.get(staleKeys[si])
-          if (stale && stale.el.contains && stale.el.contains(focusCardEl) && focusCardEl) {
-            if (focusCardEl.parentNode) focusCardEl.parentNode.removeChild(focusCardEl)
-          }
-          releaseTile(stale)
+          removeTile(tiles.get(staleKeys[si]))
           tiles.delete(staleKeys[si])
         }
-        if (hoverKey && !tiles.has(hoverKey)) {
-          hoverKey = null
-          hoverLaneId = null
+        if (hoverKey && !tiles.has(hoverKey)) setHover(null, null)
+      }
+      // Painter 顺序与 CPU 命中共用；相机 w 越大越远，聚焦卡片始终最后绘制
+      instances.sort(function (a, b) {
+        if (a.focused !== b.focused) return a.focused ? 1 : -1
+        return b.depth - a.depth || a.laneId - b.laneId || a.row - b.row
+      })
+      hitList = instances
+      renderer.render(cam, instances.map(function (record) {
+        return {
+          key: record.key, cover: record.coverUrl, gradient: record.gradient,
+          x: record.x, y: record.y, width: record.width, height: record.height,
+          z: record.z, turn: 0, radius: 14, active: record.active, focused: record.focused
         }
-      }
-
-      // 列位移绘制
-      for (var pi = 0; pi < LANE_COUNT; pi += 1) {
-        var laneShape = shapes[pi]
-        paintLane(lanes[pi], laneShape.x, laneShape.offset, lanes[pi].velocity, now, driftAllowed && flatPresentation)
-      }
+      }), { width: W, height: H, quality: resolvedQuality, now: now })
       dirty = false
     }
 
-    // ===== 指针交互 =====
-    function eventTargetTile(event) {
-      if (!event || !event.target || !event.target.closest) return null
-      var target = event.target.closest('.fw-tile')
-      if (!target || !collage.contains(target)) return null
-      return target
+    // ===== 投影命中：不依赖事件目标节点，取 GPU 绘制顺序最上方的凸四边形 =====
+    function hitTile(event) {
+      if (!event || !isFinite(event.clientX) || !isFinite(event.clientY)) return null
+      var rect = collage.getBoundingClientRect()
+      var point = {
+        x: (event.clientX - rect.left) * W / Math.max(1, rect.width),
+        y: (event.clientY - rect.top) * H / Math.max(1, rect.height)
+      }
+      for (var i = hitList.length - 1; i >= 0; i -= 1) {
+        var record = hitList[i]
+        if (record.corners && pointInCard(point, record.corners)) return record
+      }
+      return null
     }
 
     function onCollagePointerMove(event) {
@@ -1923,11 +1595,9 @@
       var px = event.clientX - rect.left
       var py = event.clientY - rect.top
       if (!reducedMotion && profile.animate && profile.tilt > 0) parallax.hover({ x: px, y: py }, W, H)
-      var target = eventTargetTile(event)
-      if (target) {
-        var key = target.getAttribute('data-tile-key')
-        var record = tiles.get(key)
-        setHover(key, record ? record.laneId : null)
+      var record = hitTile(event)
+      if (record) {
+        setHover(record.key, record.laneId)
       } else {
         setHover(null, null)
       }
@@ -2228,10 +1898,10 @@
 
     function onCollageClick(event) {
       if (performance.now() < suppressClickUntil) return
-      var target = eventTargetTile(event)
+      var target = hitTile(event)
       var now = nowMs()
       if (!target) return
-      var key = target.getAttribute('data-tile-key')
+      var key = target.key
       // 第二次 click 交给 dblclick 事件处理：取消待执行的单击放大，避免重复放大/提前移位
       if (event.detail >= 2) {
         cancelPendingFocusClick()
@@ -2248,13 +1918,13 @@
     function onCollageDblClick(event) {
       cancelPendingFocusClick()
       var now = nowMs()
-      var target = eventTargetTile(event)
+      var target = hitTile(event)
       var key = ''
-      if (target) {
-        key = target.getAttribute('data-tile-key')
-      } else if (lastActed.key && now - lastActed.at <= DOUBLE_CLICK_WINDOW_MS && tiles.has(lastActed.key)) {
-        // 首击放大后卡片移动导致第二击落到空白/其它元素：仍按首击卡片判定双击
+      if (lastActed.key && now - lastActed.at <= DOUBLE_CLICK_WINDOW_MS && tiles.has(lastActed.key)) {
+        // 首击放大后次击可能命中邻卡；仍以首击身份为准，不能因 GPU 投影命中新卡而切错歌
         key = lastActed.key
+      } else if (target) {
+        key = target.key
       }
       if (key && tiles.has(key)) {
         var record = tiles.get(key)
@@ -2622,6 +2292,8 @@
         tiles.forEach(function (record) { removeTile(record) })
         tiles.clear()
         desiredList = []
+        hitList = []
+        setHover(null, null)
         desiredKeys = new Set()
         markNeedsCull()
         markDirty()
@@ -2676,6 +2348,7 @@
     }
 
     function destroy() {
+      if (!mounted) return
       mounted = false
       cancelPendingFocusClick()
       if (focusCardLeaveTimer) {
@@ -2697,6 +2370,8 @@
         try { URL.revokeObjectURL(shadeWorkerUrl) } catch (e) { /* 忽略 */ }
         shadeWorkerUrl = ''
       }
+      shadeTimers.forEach(function (timer) { clearTimeout(timer) })
+      shadeTimers.clear()
       shadeRequests.clear()
       shadeUrlPending.clear()
       shadeCache.forEach(function (objectUrl) {
@@ -2724,16 +2399,15 @@
       window.removeEventListener('pointermove', onWindowPointerMove)
       window.removeEventListener('pointerup', onWindowPointerUp)
       window.removeEventListener('pointercancel', onWindowPointerCancel)
-      for (var i = 0; i < lanes.length; i += 1) {
-        var paint = lanes[i].paint
-        if (paint && paint.animation) {
-          try { paint.animation.cancel() } catch (e) { /* 忽略 */ }
-        }
-      }
-      tiles.forEach(function (record) { disposeTile(record) })
+      tiles.forEach(function (record) { removeTile(record) })
       tiles.clear()
-      for (var pi = 0; pi < tilePool.length; pi += 1) disposeTile(tilePool[pi])
-      tilePool = []
+      hitList = []
+      faceRecord = null
+      faceEl = null
+      faceShadeEl = null
+      faceTitle = null
+      faceArtist = null
+      renderer.destroy()
       expansions = []
       if (focusCardEl && focusCardEl.parentNode) focusCardEl.parentNode.removeChild(focusCardEl)
       if (collage.parentNode) collage.parentNode.removeChild(collage)
