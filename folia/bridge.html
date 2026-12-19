@@ -252,7 +252,7 @@ var S={
   track:null,isPlaying:false,currentTimeMs:0,durationMs:0,
   volume:100,playMode:'list',queue:[],queueIndex:-1,
   lyricLines:[],lyricIndex:-1,adaptedLines:[],   // adaptedLines：适配为原版秒制 Line 的歌词
-  coverUrl:null,songTitle:null,songArtist:null,songAlbum:null, // 歌曲元信息（主题取色/模式帧驱动用）
+  coverUrl:null,songId:'',songTitle:null,songArtist:null,songAlbum:null, // 歌曲元信息（主题取色/模式帧驱动用）
   rms:0,peak:0,bass:0,mid:0,treble:0,
   isFavorited:false,
   coverBlur:Boolean(localStorage.getItem('folia-coverBlur')==='1')
@@ -971,11 +971,12 @@ window.addEventListener('message',function(ev){
       // 提取歌曲元信息（主题取色与模式帧驱动使用）
       if(S.track){
         S.coverUrl=S.track.cover||S.track.coverUrl||null;
+        S.songId=String(S.track.id||S.track.hash||'');
         S.songTitle=S.track.title||S.track.name||null;
         S.songArtist=S.track.artist||null;
         S.songAlbum=S.track.album||null;
       }else{
-        S.coverUrl=null;S.songTitle=null;S.songArtist=null;S.songAlbum=null;
+        S.coverUrl=null;S.songId='';S.songTitle=null;S.songArtist=null;S.songAlbum=null;
       }
       updatePlayButton();updateProgress();updateCapsuleState();updateModeIcon();updateFavState();updateCtrlFavState();updateSettingsVolume();updateLegacyLayers();renderQueue();
       // 封面模糊开关变化（宿主侧改动）：重建 common 背景流体层配置并通知窗口
@@ -1579,7 +1580,7 @@ function tick(now){
         lines:effectiveLines,theme:currentTheme,
         audioPower:effectivePower,audioBands:effectiveBands,
         isPlaying:effectivePlaying,showText:true,
-        songTitle:effectiveTitle,songArtist:effectiveArtist,songAlbum:effectiveAlbum,coverUrl:S.coverUrl,
+        songTitle:effectiveTitle,songArtist:effectiveArtist,songAlbum:effectiveAlbum,coverUrl:S.coverUrl,songId:previewData?'':(S.songId||''),
         queue:previewData?previewData.queue:S.queue,queueIndex:previewData?0:S.queueIndex
       };
       for(var li=0;li<frameListeners.length;li++){
@@ -1595,7 +1596,7 @@ function tick(now){
           lines:effectiveLines,theme:currentTheme,
           audioPower:effectivePower,audioBands:effectiveBands,
           isPlaying:effectivePlaying,showText:true,
-          songTitle:effectiveTitle,songArtist:effectiveArtist,songAlbum:effectiveAlbum,coverUrl:S.coverUrl,
+          songTitle:effectiveTitle,songArtist:effectiveArtist,songAlbum:effectiveAlbum,coverUrl:S.coverUrl,songId:previewData?'':(S.songId||''),
           queue:previewData?previewData.queue:S.queue,queueIndex:previewData?0:S.queueIndex
         };
       }
@@ -1611,7 +1612,7 @@ function tick(now){
         lines:effectiveLines,theme:currentTheme,
         audioPower:effectivePower,audioBands:effectiveBands,
         isPlaying:effectivePlaying,showText:true,
-        songTitle:effectiveTitle,songArtist:effectiveArtist,songAlbum:effectiveAlbum,coverUrl:S.coverUrl,
+        songTitle:effectiveTitle,songArtist:effectiveArtist,songAlbum:effectiveAlbum,coverUrl:S.coverUrl,songId:previewData?'':(S.songId||''),
         queue:previewData?previewData.queue:S.queue,queueIndex:previewData?0:S.queueIndex
       };
       try{activeMode.tick(emptyFrameState)}catch(e){console.error('[Folia] 模式 tick 异常',e)}
@@ -1800,7 +1801,7 @@ function sceneBuildFrameState(dt){
       lines:previewData.lines,theme:currentTheme,
       audioPower:previewFrame.audio.power,audioBands:previewFrame.audio.bands,
       isPlaying:true,showText:true,
-      songTitle:previewData.title,songArtist:previewData.artist,songAlbum:null,coverUrl:S.coverUrl,
+      songTitle:previewData.title,songArtist:previewData.artist,songAlbum:null,coverUrl:S.coverUrl,songId:'',
       queue:previewData.queue||[],queueIndex:0
     }
   }
@@ -1810,7 +1811,7 @@ function sceneBuildFrameState(dt){
     lines:S.adaptedLines,theme:currentTheme,
     audioPower:S.rms,audioBands:buildAudioBands(),
     isPlaying:S.isPlaying,showText:true,
-    songTitle:S.songTitle,songArtist:S.songArtist,songAlbum:S.songAlbum,coverUrl:S.coverUrl,
+    songTitle:S.songTitle,songArtist:S.songArtist,songAlbum:S.songAlbum,coverUrl:S.coverUrl,songId:S.songId||'',
     queue:S.queue,queueIndex:S.queueIndex
   }
 }

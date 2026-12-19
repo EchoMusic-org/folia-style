@@ -130,6 +130,7 @@
     var lastWeight = -1
     var lastQueueRef = null
     var lastQueueIndex = -2
+    var lastQueueSig = null
     var lastSingleKey = null
     var trackList = []
     var currentQueueIndex = -1
@@ -287,12 +288,18 @@
 
     function syncQueue(frameState) {
       var queue = Array.isArray(frameState.queue) && frameState.queue.length ? frameState.queue : null
+      // 当前播放曲目（宿主快照）：下一首不在原歌单内时队列里找不到它，需要以它为准兜底
+      var songId = frameState.songId === undefined || frameState.songId === null ? '' : String(frameState.songId)
+      var title = String(frameState.songTitle || '')
+      var artist = String(frameState.songArtist || '')
+      var cover = String(frameState.coverUrl || '')
+      var currentSig = songId + '|' + title + '|' + artist + '|' + cover
       if (queue) {
-        var index = Number(frameState.queueIndex)
-        if (!(index >= 0 && index < queue.length)) index = 0
-        if (queue === lastQueueRef && index === lastQueueIndex) return
+        var rawIndex = Number(frameState.queueIndex)
+        if (queue === lastQueueRef && rawIndex === lastQueueIndex && currentSig === lastQueueSig) return
         lastQueueRef = queue
-        lastQueueIndex = index
+        lastQueueIndex = rawIndex
+        lastQueueSig = currentSig
         lastSingleKey = null
         var list = []
         for (var i = 0; i < queue.length; i += 1) {
@@ -304,6 +311,29 @@
             cover: String(item.cover || item.coverUrl || '')
           })
         }
+        var index = rawIndex >= 0 && rawIndex < list.length ? rawIndex : -1
+        var matched = -1
+        if (songId) {
+          // 按当前曲目身份重新定位：队列下标可能仍是上一首或 -1（队列内找不到当前曲目）
+          for (var j = 0; j < list.length; j += 1) {
+            if (list[j].id === songId) {
+              matched = j
+              break
+            }
+          }
+        } else {
+          // 旧快照无 songId（含预览示例队列）时沿用原下标逻辑
+          matched = index
+        }
+        if (matched >= 0) {
+          index = matched
+        } else if (songId || title || artist || cover) {
+          // 当前曲目不在队列内：追加为额外卡片并聚焦它（追加在末尾，不影响原队列下标与播放命令映射）
+          list.push({ id: songId || 'current', title: title || '未知歌曲', artist: artist, cover: cover })
+          index = list.length - 1
+        } else if (list.length) {
+          index = 0
+        }
         trackList = list
         currentQueueIndex = index
         if (scene) scene.setTracks(list, index)
@@ -311,19 +341,17 @@
       }
       lastQueueRef = null
       lastQueueIndex = -2
-      var title = frameState.songTitle || ''
-      var artist = frameState.songArtist || ''
-      var cover = frameState.coverUrl || ''
-      var singleKey = title + '|' + artist + '|' + cover
+      lastQueueSig = null
+      var singleKey = currentSig
       if (singleKey === lastSingleKey) return
       lastSingleKey = singleKey
-      if (!title && !cover && !artist) {
+      if (!songId && !title && !cover && !artist) {
         trackList = []
         currentQueueIndex = -1
         if (scene) scene.setTracks([], -1)
         return
       }
-      trackList = [{ id: 'current', title: title || '未知歌曲', artist: artist || '', cover: cover }]
+      trackList = [{ id: songId || 'current', title: title || '未知歌曲', artist: artist, cover: cover }]
       currentQueueIndex = 0
       if (scene) scene.setTracks(trackList, 0)
     }
@@ -441,6 +469,7 @@
     function resetQueue() {
       lastQueueRef = null
       lastQueueIndex = -2
+      lastQueueSig = null
       lastSingleKey = null
       trackList = []
       currentQueueIndex = -1
