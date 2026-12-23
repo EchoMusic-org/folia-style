@@ -279,7 +279,7 @@ var frameListeners=[];              // 实时帧订阅（样式设置窗口的�
 // 其他模式不读触控板；帧经 echo-folia:touchpad 消息转发给当前模式消费
 var touchpadRequested=false;
 function touchpadNeeded(){
-  return !sceneActive&&!mainModePaused&&Boolean(activeMode)&&activeMode.id==='wall'&&typeof activeMode.onTouchpadFrame==='function';
+  return !wallpaperState.active&&!sceneActive&&!mainModePaused&&Boolean(activeMode)&&activeMode.id==='wall'&&typeof activeMode.onTouchpadFrame==='function';
 }
 function notifyTouchpadNeed(){
   var need=touchpadNeeded();
@@ -294,6 +294,141 @@ function notifyTouchpadNeed(){
 // 宿主窗口背景有效状态（echo-folia:window-background / echo-folia:init 推送）：
 // { enabled:窗口背景是否开启, frosted:毛玻璃, opacity:背景不透明度 0~1, keepOnBlur:失焦保持毛玻璃 }，transparent 背景消费
 var windowBgState={enabled:false,frosted:false,opacity:1,keepOnBlur:false,activeEnabled:false};
+
+// ===== 宿主桌面动态壁纸状态 =====
+// active：当前 iframe 运行在宿主壁纸窗口；clearBackground：宿主「仅歌词」模式，需要透明根层并停掉背景/场景。
+// 由宿主 index.js 经 echo-folia:init 与 echo-folia:wallpaper 下发。
+var wallpaperState={active:false,mode:'follow',clearBackground:false};
+var wallpaperBgSuspended=false;
+var wallpaperFirstFrameNotified=false;
+// 动态壁纸支持总开关（样式设置窗口「全局」页）：存 localStorage 默认开启；宿主窗口另有同源存储供壁纸窗口挂载前读取
+var wallpaperSupportEnabled=localStorage.getItem('folia-wallpaperSupportEnabled')!=='false';
+
+// ===== 壁纸帧率契约（echomusic:wallpaper-frame） =====
+// 宿主插件帧门控直接把 { channel:'echomusic:wallpaper-frame', fps, frozen } postMessage 进本 iframe，
+// 插件按 fps 节流排帧、frozen 完全停帧，并回 { channel:'echomusic:wallpaper-frame-ack' } 声明受控。
+// 未收到契约消息前（如主窗口歌词页）走原生 rAF，行为完全不变。
+var WALLPAPER_FRAME_CHANNEL='echomusic:wallpaper-frame';
+var WALLPAPER_FRAME_ACK='echomusic:wallpaper-frame-ack';
+var wallpaperFrameMode={fps:0,frozen:false};
+var wallpaperRafControlled=false;
+var nativeRequestAnimationFrame=window.requestAnimationFrame.bind(window);
+var nativeCancelAnimationFrame=window.cancelAnimationFrame.bind(window);
+var customRafCallbacks=new Map();
+// 自定义 id 从百万起跳，避免与接管前已发出的原生 rAF id 冲突导致 cancel 错杀
+var CUSTOM_RAF_ID_BASE=1000000;
+var customRafNextId=CUSTOM_RAF_ID_BASE;
+var customRafScheduledId=0;
+var lastCustomRafAt=0;
+
+function ensureCustomRafLoop(){
+  if(customRafScheduledId||!customRafCallbacks.size||wallpaperFrameMode.frozen)return;
+  customRafScheduledId=nativeRequestAnimationFrame(runCustomRafFrame);
+}
+function runCustomRafFrame(now){
+  customRafScheduledId=0;
+  if(wallpaperFrameMode.frozen)return;
+  var fps=wallpaperFrameMode.fps;
+  if(fps>0&&lastCustomRafAt>0&&now-lastCustomRafAt<1000/fps-1){
+    ensureCustomRafLoop();
+    return;
+  }
+  lastCustomRafAt=now;
+  var batch=[];
+  customRafCallbacks.forEach(function(cb){batch.push(cb)});
+  customRafCallbacks.clear();
+  for(var i=0;i<batch.length;i++){
+    try{batch[i](now)}catch(e){console.error('[Folia] rAF 回调异常',e)}
+  }
+  ensureCustomRafLoop();
+}
+window.requestAnimationFrame=function(cb){
+  if(!wallpaperRafControlled||typeof cb!=='function')return nativeRequestAnimationFrame(cb);
+  var id=customRafNextId++;
+  customRafCallbacks.set(id,cb);
+  ensureCustomRafLoop();
+  return id;
+};
+window.cancelAnimationFrame=function(id){
+  if(typeof id==='number'&&id>=CUSTOM_RAF_ID_BASE){
+    customRafCallbacks.delete(id);
+    if(!customRafCallbacks.size&&customRafScheduledId){
+      nativeCancelAnimationFrame(customRafScheduledId);
+      customRafScheduledId=0;
+    }
+    return;
+  }
+  nativeCancelAnimationFrame(id);
+};
+window.addEventListener('message',function(ev){
+  var d=ev.data;
+  if(!d||d.channel!==WALLPAPER_FRAME_CHANNEL)return;
+  wallpaperRafControlled=true;
+  wallpaperFrameMode={fps:Math.max(0,Number(d.fps)||0),frozen:d.frozen===true};
+  document.documentElement.classList.toggle('folia-wallpaper-frozen',wallpaperFrameMode.frozen);
+  if(wallpaperFrameMode.frozen){
+    if(customRafScheduledId){
+      nativeCancelAnimationFrame(customRafScheduledId);
+      customRafScheduledId=0;
+    }
+  }else{
+    // 解冻重置节流基准并立即恢复排帧：宿主帧率契约要求解冻后续上循环
+    lastCustomRafAt=0;
+    ensureCustomRafLoop();
+  }
+  try{parent.postMessage({channel:WALLPAPER_FRAME_ACK},'*')}catch(e){}
+});
+
+function wallpaperClearActive(){
+  return Boolean(wallpaperState.active&&wallpaperState.clearBackground);
+}
+// 应用壁纸渲染形态：切换根类名；「仅歌词」时销毁背景实例并保证主歌词实例存活
+function applyWallpaperRenderState(){
+  var active=Boolean(wallpaperState.active);
+  var clear=wallpaperClearActive();
+  document.documentElement.classList.toggle('folia-wallpaper-active',active);
+  document.documentElement.classList.toggle('folia-wallpaper-clear',clear);
+  document.body.classList.toggle('folia-wallpaper-active',active);
+  document.body.classList.toggle('folia-wallpaper-clear',clear);
+  // 场景 running 默认隐藏 #folia-mode-host；仅歌词模式下摘掉场景显隐类，让主歌词模式层直接显示
+  document.body.classList.toggle('folia-scene-on',!clear&&sceneActive);
+  if(clear){
+    if(!wallpaperBgSuspended){
+      wallpaperBgSuspended=true;
+      if(window.FoliaBackgrounds&&window.FoliaBackgrounds.destroyActive)window.FoliaBackgrounds.destroyActive();
+      activeBg=null;
+      var bgHost=document.getElementById('folia-bg-host');
+      if(bgHost)bgHost.innerHTML='';
+    }
+    if(!activeMode&&!switchingMode)switchToMode(currentAnimMode);
+  }else{
+    if(wallpaperBgSuspended){
+      wallpaperBgSuspended=false;
+      if(!sceneActive){
+        if(window.FoliaBackgrounds&&window.FoliaBackgrounds.destroyActive)window.FoliaBackgrounds.destroyActive();
+        activeBg=null;
+        switchToBackground(backgroundMode);
+      }
+    }
+    if(!sceneActive&&!activeMode&&!switchingMode)switchToMode(currentAnimMode);
+  }
+  notifyTouchpadNeed();
+}
+function applyWallpaperState(next){
+  var input=next||{};
+  var active=input.active===true;
+  var mode=input.mode==='lyric'?'lyric':(input.mode==='follow'?'follow':wallpaperState.mode);
+  var clear=active&&(input.clearBackground===true||mode==='lyric');
+  var changed=active!==wallpaperState.active||clear!==wallpaperState.clearBackground||mode!==wallpaperState.mode;
+  wallpaperState={active:active,mode:mode,clearBackground:clear};
+  if(changed)applyWallpaperRenderState();
+}
+function setWallpaperSupportEnabled(enabled){
+  wallpaperSupportEnabled=Boolean(enabled);
+  try{localStorage.setItem('folia-wallpaperSupportEnabled',wallpaperSupportEnabled?'true':'false')}catch(e){}
+  // 通知宿主侧写入宿主窗口 localStorage：壁纸窗口的 index.js 据此实时挂载/卸载
+  try{parent.postMessage({source:'echo-folia-child',type:'echo-folia:wallpaper-support',payload:{enabled:wallpaperSupportEnabled}},'*')}catch(e){}
+}
 
 // 歌词时间矫正（秒），正值让歌词提前，负值延后。
 // 只平移"歌词时间轴"，绝不修改真实播放进度（进度条/时间数字不受影响）。
@@ -624,6 +759,8 @@ function setTransparentFrost(mode){
 // 为宿主真实值）后执行，避免启动时误接管
 var windowBgInitialized=false
 function ensureTransparentTakeover(){
+  // 壁纸窗口不接管宿主窗口毛玻璃/透明度设置
+  if(wallpaperState.active)return
   if(!windowBgInitialized)return
   if(backgroundMode!=='transparent')return
   if(transparentOverlay!==null&&windowBgState.enabled!==true){
@@ -686,6 +823,11 @@ async function switchToBackground(mode){
     });
     if(activeBg.setTheme&&currentTheme)activeBg.setTheme(currentTheme);
     if(activeBg.setCoverUrl)activeBg.setCoverUrl(S.coverUrl);
+    // 「仅歌词」壁纸模式：异步加载完成后若已切到仅歌词，立即销毁背景实例避免盖住桌面
+    if(wallpaperClearActive()){
+      try{window.FoliaBackgrounds.destroyActive()}catch(e){}
+      activeBg=null;
+    }
   }catch(e){console.warn('[Folia] 背景切换失败',e)}
 }
 
@@ -903,6 +1045,8 @@ window.addEventListener('message',function(ev){
   switch(d.type){
     case'echo-folia:init':
       var init=d.payload||{};
+      // 壁纸初始状态先应用：主窗口为 active:false（无变化），壁纸窗口据此进入跟随/仅歌词形态
+      if(init.wallpaper)applyWallpaperState(init.wallpaper);
       // 宿主窗口背景初始状态：透明背景在 ready 前已完成挂载，此处补齐状态刷新 scrim
       if(init.windowBackground){
         windowBgState=init.windowBackground;
@@ -945,6 +1089,9 @@ window.addEventListener('message',function(ev){
       if(init.lyricFontFamily){
         applyLyricFontFamily(init.lyricFontFamily);
       }
+      break;
+    case'echo-folia:wallpaper':
+      applyWallpaperState(d.payload||{});
       break;
     case'echo-folia:host-controls':
       var hc=d.payload||{};
@@ -1535,6 +1682,7 @@ function renderClimaxMarkers(){
   if(hasEnd)endEl.style.left=(first.end*100).toFixed(3)+'%';
 }
 function tick(now){
+  var clearWp=wallpaperClearActive();
   var dt=lastFrameNow?Math.min((now-lastFrameNow)/1000,0.05):1/60;
   lastFrameNow=now;
   // 智能动感节拍时钟：每帧推进包络（暂停时只衰减，seek 由 feedFrame 内部处理）
@@ -1588,7 +1736,8 @@ function tick(now){
       }
     }
     // 主页面模式：窗口打开时暂停（GPU 让给预览舞台），关窗恢复；场景 running 时主实例即使存在也不驱动
-    if(!mainModePaused&&!sceneActive&&activeMode&&activeMode.tick){
+    // 壁纸「仅歌词」模式例外：场景层隐藏不喂帧，主模式实例直接画歌词
+    if(!mainModePaused&&(!sceneActive||clearWp)&&activeMode&&activeMode.tick){
       if(!frameState){
         frameState={
           currentTime:effectiveTime,dt:dt,
@@ -1605,7 +1754,7 @@ function tick(now){
   }else{
     if(S.lyricIndex!==-1)S.lyricIndex=-1;
     // 纯音乐/歌词未到：声明 tickWithoutLyrics 的模式（如照片墙）仍需驱动画面（照片墙与队列不依赖歌词）
-    if(!mainModePaused&&!sceneActive&&activeMode&&activeMode.tick&&activeMode.tickWithoutLyrics){
+    if(!mainModePaused&&(!sceneActive||clearWp)&&activeMode&&activeMode.tick&&activeMode.tickWithoutLyrics){
       var emptyFrameState={
         currentTime:effectiveTime,dt:dt,
         currentLineIndex:-1,
@@ -1621,7 +1770,7 @@ function tick(now){
   // 背景帧驱动（不依赖歌词，暂停时由背景自行冻结；样式窗口打开时暂停主页面背景，GPU 让给预览）。
   // 与模式 frameState 同款模块级单对象反复覆写（背景每帧现读属性、不跨帧快照引用），省每帧字面量分配
   var sharedBgFrame={audioPower:0,audioBands:sharedAudioBands,isPlaying:false,dt:0,coverUrl:null};
-  if(!mainModePaused&&!sceneActive&&activeBg&&activeBg.tick){
+  if(!mainModePaused&&!sceneActive&&!clearWp&&activeBg&&activeBg.tick){
     sharedBgFrame.audioPower=effectivePower;
     sharedBgFrame.audioBands=effectiveBands;
     sharedBgFrame.isPlaying=effectivePlaying;
@@ -1629,8 +1778,13 @@ function tick(now){
     sharedBgFrame.coverUrl=S.coverUrl;
     try{activeBg.tick(sharedBgFrame)}catch(e){}
   }
-  // 场景帧：不受歌词行门控（纯音乐阶段也要跑）；dt 由场景自己再限幅
-  if(sceneHost)sceneHost.frame(now,dt);
+  // 场景帧：不受歌词行门控（纯音乐阶段也要跑）；dt 由场景自己再限幅；「仅歌词」壁纸不驱动场景
+  if(sceneHost&&!clearWp)sceneHost.frame(now,dt);
+  // 壁纸歌词接管握手：首帧已驱动主模式后再通知父窗口声明接管，避免宿主提前卸载内置歌词出现空白
+  if(wallpaperState.active&&!wallpaperFirstFrameNotified&&activeMode){
+    wallpaperFirstFrameNotified=true;
+    try{parent.postMessage({source:'echo-folia-child',type:'echo-folia:wallpaper-drawn'},'*')}catch(e){}
+  }
   scheduleNextFrame();
 }
 
@@ -1824,17 +1978,19 @@ function sceneReducedMotion(){
 }
 function ensureMainRendering(){
   if(!activeMode&&!switchingMode)switchToMode(currentAnimMode);
-  if(!activeBg)switchToBackground(backgroundMode);
+  if(!activeBg&&!wallpaperClearActive())switchToBackground(backgroundMode);
 }
 function onSceneStatus(status){
   if(status==='running'){
     sceneActive=true;
-    document.body.classList.add('folia-scene-on');
+    document.body.classList.toggle('folia-scene-on',!wallpaperClearActive());
     // 主实例让位：表面用的是 previewCreate 第二实例，主实例再渲染只会白占 GPU
     window.FoliaRegistry.destroyActive();
     activeMode=null;
     window.FoliaBackgrounds.destroyActive();
     activeBg=null;
+    // 壁纸「仅歌词」模式下场景不显示：重建主模式实例直接画歌词
+    if(wallpaperClearActive())applyWallpaperRenderState();
   }else{
     sceneActive=false;
     document.body.classList.remove('folia-scene-on');
@@ -1986,6 +2142,7 @@ window.FoliaBridge={
       lyricFilterRegex:lyricFilterRegex,
       defaultLyricFilterRegex:DEFAULT_LYRIC_FILTER_REGEX,
       lyricTimeOffset:normalizeLyricTimeOffset(lyricTimeOffset),
+      wallpaperSupportEnabled:wallpaperSupportEnabled,
       appearance:appearance,
       settingsOpen:settingsOpen
     };
@@ -2016,11 +2173,12 @@ window.FoliaBridge={
   applyFontScale:applyFontScale,
   applyFontWeight:applyFontWeight,
   applyVisualizerOpacity:applyVisualizerOpacity,
-  // 全局 tab（歌词过滤/时间矫正）
+  // 全局 tab（歌词过滤/时间矫正/动态壁纸支持）
   setLyricFilterEnabled:setLyricFilterEnabled,
   applyLyricFilterRegex:applyLyricFilterRegex,
   resetLyricFilterRegex:resetLyricFilterRegex,
   setLyricTimeOffset:setLyricTimeOffset,
+  setWallpaperSupportEnabled:setWallpaperSupportEnabled,
   // 主题（默认/AI主题/自定义 + 深浅色，runtime/dual-theme.js）
   getDualThemeState:function(){
     return window.FoliaDualTheme?window.FoliaDualTheme.getState():{mode:'default',daylight:false,ai:null,custom:null};

@@ -4,6 +4,12 @@
 
 const LEGACY_PAGE_PATH = '/main/plugin/folia-style/player'
 const FALLBACK_PATH = '/main/home'
+// 宿主桌面动态壁纸契约：歌词接管询问/回执事件，以及全局设置里的「动态壁纸支持」开关存储键
+const WALLPAPER_MODE_EVENT = 'echomusic:wallpaper-mode'
+const WALLPAPER_LYRICS_EVENT = 'echomusic:wallpaper-lyrics'
+const WALLPAPER_SUPPORT_STORAGE_KEY = 'folia-wallpaperSupportEnabled'
+// 主窗口 ↔ 壁纸窗口的播放队列同步通道（壁纸窗口不水合 playlist store，直接读本地队列只会拿到残缺数据）
+const WALLPAPER_QUEUE_CHANNEL = 'folia-style-wallpaper-queue'
 
 // 宿主播放器的播放模式顺序
 const playModeOrder = ['sequential', 'list', 'random', 'single']
@@ -11,6 +17,38 @@ const playModeOrder = ['sequential', 'list', 'random', 'single']
 // 兼容旧版插件路由
 function isLegacyPluginPlayerPath(path) {
   return String(path || '').startsWith(LEGACY_PAGE_PATH)
+}
+
+// 读取「动态壁纸支持」开关：存宿主窗口 localStorage（主窗口与壁纸窗口同源共享），默认开启
+function readWallpaperSupportEnabled() {
+  try {
+    return window.localStorage.getItem(WALLPAPER_SUPPORT_STORAGE_KEY) !== 'false'
+  } catch {
+    return true
+  }
+}
+
+function writeWallpaperSupportEnabled(enabled) {
+  try {
+    window.localStorage.setItem(WALLPAPER_SUPPORT_STORAGE_KEY, enabled ? 'true' : 'false')
+  } catch (error) {
+    console.warn('[FoliaBridge] 保存动态壁纸支持开关失败', error)
+  }
+}
+
+// 判断当前窗口是否为宿主桌面动态壁纸窗口（与主窗口共用 index.html，只能靠路由判定）
+function isWallpaperWindowRoute(ctx) {
+  const route = ctx?.router?.currentRoute?.value
+  const path = String(route?.path || route?.fullPath || '')
+  if (route?.name === 'wallpaper' || path === '/wallpaper' || path.startsWith('/wallpaper?')) {
+    return true
+  }
+  try {
+    const hash = window.location.hash || ''
+    return hash === '#/wallpaper' || hash.startsWith('#/wallpaper?')
+  } catch {
+    return false
+  }
 }
 
 // 从宿主路由对象中提取当前路径
@@ -190,8 +228,10 @@ function normalizeLyricLine(ctx, line, index, lines) {
 }
 
 // 创建承载 iframe 的覆盖层组件
-function createPlayerFrame(ctx, closeOverlay) {
+function createPlayerFrame(ctx, closeOverlay, bridgeOptions) {
   const { defineComponent, h, ref, onMounted, onBeforeUnmount } = ctx.vue
+  // 壁纸窗口模式下不挂载任何交互控件、不改宿主窗口设置、不发歌词网络请求
+  const isWallpaperWindow = Boolean(bridgeOptions?.isWallpaperWindow)
 
   return defineComponent({
     name: 'FoliaBridgeFrame',
@@ -202,6 +242,10 @@ function createPlayerFrame(ctx, closeOverlay) {
       const isMacPlatform = String(window.electron?.platform || '').toLowerCase() === 'darwin'
       const loadError = ref('')
       let ready = false
+      let stopWallpaperModeWatch = null
+      let stopPlayStateWatch = null
+      let stopSeekWatch = null
+      let stopWallpaperQueueWatch = null
       let disposed = false
       let lastLyricsKey = ''
       let lastSpectrumFrame = null
@@ -247,7 +291,7 @@ function createPlayerFrame(ctx, closeOverlay) {
 
       // 订阅原生触控板原始触点并转发给 iframe；失败时静默回退到 wheel 平移
       const ensureTouchpadSubscription = () => {
-        if (disposed || touchpadUnavailable || touchpadDispose) return
+        if (isWallpaperWindow || disposed || touchpadUnavailable || touchpadDispose) return
         const touchpad = ctx.input?.touchpad
         if (!touchpad || typeof touchpad.subscribe !== 'function') {
           touchpadUnavailable = true
@@ -279,6 +323,21 @@ function createPlayerFrame(ctx, closeOverlay) {
 
       // 获取当前队列状态
       const getQueueState = () => {
+        // 壁纸窗口优先用主窗口实时广播 / 存储快照同步来的完整队列
+        if (isWallpaperWindow) {
+          const overrideQueue = bridgeOptions?.wallpaperQueue?.value
+          if (
+            overrideQueue &&
+            Array.isArray(overrideQueue.songs) &&
+            overrideQueue.songs.length
+          ) {
+            return {
+              queueId: overrideQueue.queueId ?? null,
+              currentTrackId: overrideQueue.currentTrackId ?? null,
+              songs: overrideQueue.songs,
+            }
+          }
+        }
         const activeQueue =
           ctx.playlist.activeQueue?.value ||
           ctx.playlist.getActiveQueue?.() ||
@@ -294,6 +353,8 @@ function createPlayerFrame(ctx, closeOverlay) {
 
       // 确保歌词已加载
       const ensureLyricLoaded = () => {
+        // 壁纸窗口歌词由主窗口快照镜像写入，禁止在只读镜像里自行请求歌词
+        if (isWallpaperWindow) return
         const track = ctx.player.currentTrack.value || ctx.stores.player.currentTrackSnapshot
         const hash = String(
           track?.hash || track?.id || ctx.stores.player.currentTrackId || '',
@@ -394,7 +455,16 @@ function createPlayerFrame(ctx, closeOverlay) {
         const queue = queueState.songs.map(normalizeSong).filter(Boolean)
         const currentId = String(player.currentTrackId ?? current?.id ?? '')
         const currentQueueTrackId = String(queueState.currentTrackId ?? currentId)
-        const currentQueueIndex = queue.findIndex((song) => String(song.id) === currentQueueTrackId)
+        let currentQueueIndex = queue.findIndex((song) => String(song.id) === currentQueueTrackId)
+        // 队列内 currentTrackId 与快照曲目标识口径不一致时，按当前播放 id / hash 兜底定位
+        if (currentQueueIndex < 0 && queueState.currentTrackId != null) {
+          currentQueueIndex = queue.findIndex((song) => String(song.id) === currentId)
+        }
+        if (currentQueueIndex < 0 && current?.hash) {
+          currentQueueIndex = queue.findIndex(
+            (song) => song.hash && song.hash === current.hash,
+          )
+        }
 
         // 检查当前歌曲是否已收藏
         const playlistStore = ctx.stores.playlist
@@ -506,6 +576,24 @@ function createPlayerFrame(ctx, closeOverlay) {
         })
       }
 
+      // 构造桌面壁纸状态 payload（active 表示壁纸窗口；clearBackground 对应宿主「仅歌词」模式）
+      const buildWallpaperPayload = () => {
+        const mode = bridgeOptions?.wallpaperContentMode?.value === 'lyric' ? 'lyric' : 'follow'
+        return {
+          active: isWallpaperWindow,
+          mode,
+          clearBackground: isWallpaperWindow && mode === 'lyric',
+        }
+      }
+
+      const pushWallpaperState = () => {
+        if (!ready || disposed) return
+        postToFrame({
+          type: 'echo-folia:wallpaper',
+          payload: buildWallpaperPayload(),
+        })
+      }
+
       // 读取宿主毛玻璃偏好与平台能力（settings store 的 windowBackground），随窗口背景状态一并推送
       const readWindowBgPreference = () => {
         const settings = ctx.stores.settings || ctx.settings
@@ -543,6 +631,8 @@ function createPlayerFrame(ctx, closeOverlay) {
         }
       }
       const setWindowBgPatch = (patch) => {
+        // 壁纸窗口是只读镜像，绝不能调用 setWindowBackground 改写主程序窗口材质设置
+        if (isWallpaperWindow) return
         const settings = ctx.stores.settings || ctx.settings
         if (!settings || typeof settings.setWindowBackground !== 'function') return
         void settings.setWindowBackground(patch)
@@ -838,6 +928,8 @@ function createPlayerFrame(ctx, closeOverlay) {
 
       // 执行 iframe 命令
       const executeCommand = async (data) => {
+        // 壁纸画面只读且不接收交互：拦截一切播放/窗口/设置命令（set-wallpaper-support 不走此通道）
+        if (isWallpaperWindow) return
         if (data.command === 'toggle-play') await ctx.player.toggle()
         else if (data.command === 'play') {
           if (!ctx.stores.player.isPlaying) await ctx.player.toggle()
@@ -962,6 +1054,8 @@ function createPlayerFrame(ctx, closeOverlay) {
                 lyricFontFamily: buildAppearancePayload().lyricFontFamily,
                 // 窗口背景有效状态：transparent 背景在 ready 前已挂载，靠 init 补齐 scrim 状态
                 windowBackground: readWindowBackgroundState(readWindowBgPreference()),
+                // 桌面壁纸初始状态（主窗口为 active:false，壁纸窗口按 contentMode 决定仅歌词透明）
+                wallpaper: buildWallpaperPayload(),
                 settings: {
                   animMode: savedAnimMode,
                   intensity: savedIntensity,
@@ -978,18 +1072,39 @@ function createPlayerFrame(ctx, closeOverlay) {
               })
             }
             break
+          case 'echo-folia:wallpaper-drawn':
+            // iframe 已在壁纸窗口画出首帧：回调 activate 声明接管歌词（避免提前隐藏宿主歌词造成空白）
+            if (isWallpaperWindow && bridgeOptions?.shared) {
+              bridgeOptions.shared.frameDrawn = true
+              bridgeOptions.shared.onFrameDrawn?.()
+            }
+            break
+          case 'echo-folia:wallpaper-support': {
+            // 样式设置「全局」页开关变更：写宿主 localStorage（跨窗口 storage 事件同步壁纸窗口），并更新当前窗口
+            const enabled = data.payload?.enabled !== false
+            writeWallpaperSupportEnabled(enabled)
+            if (bridgeOptions?.wallpaperSupportEnabled) {
+              bridgeOptions.wallpaperSupportEnabled.value = enabled
+            }
+            break
+          }
           case 'echo-folia:command':
             handleCommand(data)
             break
           case 'echo-folia:background-mode': {
             const mode = String(data.payload?.mode || '')
             // 透明背景模式下让出覆盖层背景并隐藏主界面（style.css 按 folia-transparent-bg 生效），
-            // 切回其他背景时移除，恢复不透明覆盖层
-            document.body.classList.toggle('folia-transparent-bg', mode === 'transparent')
+            // 切回其他背景时移除，恢复不透明覆盖层；壁纸「仅歌词」模式恒为透明穿透
+            const clearWallpaper =
+              isWallpaperWindow && bridgeOptions?.wallpaperContentMode?.value === 'lyric'
+            document.body.classList.toggle(
+              'folia-transparent-bg',
+              mode === 'transparent' && !clearWallpaper,
+            )
             // 歌词页内从透明背景切走时结束临时接管，回写宿主原设置
-            if (mode !== 'transparent') restoreWindowBg()
+            if (mode !== 'transparent' && !isWallpaperWindow) restoreWindowBg()
             // 回推当前窗口背景状态，transparent 背景据此设置 scrim
-            pushWindowBackground()
+            if (!isWallpaperWindow) pushWindowBackground()
             break
           }
           case 'echo-folia:request-snapshot':
@@ -1011,7 +1126,7 @@ function createPlayerFrame(ctx, closeOverlay) {
 
       // Escape 关闭覆盖层
       const handleKeydown = (event) => {
-        if (event.key !== 'Escape') return
+        if (isWallpaperWindow || event.key !== 'Escape') return
         event.preventDefault()
         event.stopPropagation()
         closeOverlay()
@@ -1031,16 +1146,56 @@ function createPlayerFrame(ctx, closeOverlay) {
       onMounted(() => {
         document.body.classList.add('folia-overlay-open')
         window.addEventListener('message', handleMessage)
-        window.addEventListener('keydown', handleKeydown, true)
+        if (!isWallpaperWindow) {
+          window.addEventListener('keydown', handleKeydown, true)
+          initWindowBackgroundWatch()
+        } else {
+          // 壁纸窗口只读挂载：清掉可能残留的窗口透明背景接管类
+          document.body.classList.remove('folia-transparent-bg')
+          if (bridgeOptions?.wallpaperContentMode) {
+            stopWallpaperModeWatch = ctx.vue.watch(
+              () => bridgeOptions.wallpaperContentMode.value,
+              () => {
+                pushWallpaperState()
+              },
+            )
+          }
+          // 镜像播放/暂停与跳转立即同步给 iframe（心跳 5 秒才补一次，不能等心跳）
+          stopPlayStateWatch = ctx.vue.watch(
+            () => Boolean(ctx.stores.player.isPlaying),
+            () => {
+              if (!ready || disposed) return
+              pushSnapshot()
+              pushPosition('play_state')
+            },
+          )
+          stopSeekWatch = ctx.vue.watch(
+            () => Number(ctx.stores.player.seekTimestamp || 0),
+            (next, prev) => {
+              if (next === prev || !ready || disposed) return
+              pushPosition('seek')
+            },
+          )
+          if (bridgeOptions?.wallpaperQueue) {
+            stopWallpaperQueueWatch = ctx.vue.watch(
+              () => bridgeOptions.wallpaperQueue.value,
+              (next, prev) => {
+                if (next === prev || disposed) return
+                pushSnapshot()
+              },
+            )
+          }
+          // 组件挂载时主动索取一次完整队列（覆盖 iframe 尚未就绪时先到账的情况由 init 快照兜底）
+          bridgeOptions?.requestWallpaperQueue?.()
+        }
         void loadFrame()
         initLyricStoreSubscription()
         initTrackWatch()
         initVolumeWatch()
         initClimaxWatch()
         initFontWatch()
-        initWindowBackgroundWatch()
         startPositionHeartbeat()
-        bindHostControlsRefresh()
+        if (!isWallpaperWindow) bindHostControlsRefresh()
 
         try {
           spectrumDispose = ctx.audio.spectrum.subscribe(
@@ -1068,6 +1223,9 @@ function createPlayerFrame(ctx, closeOverlay) {
       onBeforeUnmount(() => {
         disposed = true
         ready = false
+        if (isWallpaperWindow && bridgeOptions?.shared) {
+          bridgeOptions.shared.frameDrawn = false
+        }
         // 覆盖层卸载（关闭歌词页/退出插件）时结束临时接管，回写宿主原设置
         restoreWindowBg()
         document.body.classList.remove('folia-overlay-open')
@@ -1075,6 +1233,14 @@ function createPlayerFrame(ctx, closeOverlay) {
         document.body.classList.remove('folia-transparent-bg')
         window.removeEventListener('message', handleMessage)
         window.removeEventListener('keydown', handleKeydown, true)
+        if (stopWallpaperModeWatch) stopWallpaperModeWatch()
+        stopWallpaperModeWatch = null
+        if (stopPlayStateWatch) stopPlayStateWatch()
+        stopPlayStateWatch = null
+        if (stopSeekWatch) stopSeekWatch()
+        stopSeekWatch = null
+        if (stopWallpaperQueueWatch) stopWallpaperQueueWatch()
+        stopWallpaperQueueWatch = null
         unbindHostControlsRefresh()
         stopPositionHeartbeat()
         if (lyricStoreUnsub) lyricStoreUnsub()
@@ -1110,13 +1276,21 @@ function createPlayerFrame(ctx, closeOverlay) {
           ),
         ])
 
+      const isClearWallpaper = () =>
+        isWallpaperWindow && bridgeOptions?.wallpaperContentMode?.value === 'lyric'
+
       return () =>
         h(
           'div',
           {
-            class: 'folia-bridge-page',
-            role: 'dialog',
-            'aria-modal': 'true',
+            class: [
+              'folia-bridge-page',
+              isWallpaperWindow ? 'folia-bridge-wallpaper' : '',
+              isClearWallpaper() ? 'folia-bridge-clear-wallpaper' : '',
+            ],
+            role: isWallpaperWindow ? undefined : 'dialog',
+            'aria-modal': isWallpaperWindow ? undefined : 'true',
+            'aria-hidden': isWallpaperWindow ? 'true' : undefined,
           },
           [
             // mac 下拖拽条加修饰 class，左边界右移避开红绿灯和 iframe 内关闭按钮，防止 drag 区域吞掉按钮点击。
@@ -1144,9 +1318,9 @@ function createPlayerFrame(ctx, closeOverlay) {
 }
 
 // 外层组件控制覆盖层显示
-function createPlayerOverlay(ctx, overlayOpen, closeOverlay) {
+function createPlayerOverlay(ctx, overlayOpen, closeOverlay, bridgeOptions) {
   const { defineComponent, h } = ctx.vue
-  const PlayerFrame = createPlayerFrame(ctx, closeOverlay)
+  const PlayerFrame = createPlayerFrame(ctx, closeOverlay, bridgeOptions)
 
   return defineComponent({
     name: 'FoliaOverlayHost',
@@ -1158,45 +1332,289 @@ function createPlayerOverlay(ctx, overlayOpen, closeOverlay) {
 
 // 插件激活入口
 export function activate(ctx) {
+  const isWallpaperWindow = isWallpaperWindowRoute(ctx)
   const overlayOpen = ctx.vue.ref(false)
+  const wallpaperSupportEnabled = ctx.vue.ref(readWallpaperSupportEnabled())
+  // 壁纸内容模式：'follow' 跟随播放页（画完整背景与歌词）；'lyric' 仅歌词（透明底只画歌词）
+  // 初始值先用 DOM 上的 is-clear-wallpaper 兜底，随后由壁纸状态 IPC 精确覆盖
+  let initialWallpaperMode = 'follow'
+  try {
+    if (isWallpaperWindow && document.querySelector('.lyric-page.is-clear-wallpaper')) {
+      initialWallpaperMode = 'lyric'
+    }
+  } catch {
+    // DOM 未就绪时保持默认，随后 getState 补齐
+  }
+  const wallpaperContentMode = ctx.vue.ref(initialWallpaperMode)
+  // 跨组件共享壁纸状态：iframe 是否已在壁纸窗口画出首帧
+  const wallpaperShared = { frameDrawn: false, onFrameDrawn: null }
+  let claimedWallpaperLyrics = false
+  let disposeWallpaperState = null
+  let removeWallpaperModeListener = null
+  let removeStorageListener = null
+  let stopWallpaperOverlayWatch = null
+  let stopWallpaperSupportWatch = null
+  const wallpaperQueue = ctx.vue.ref(null)
+  let queueChannel = null
+  let queueBroadcastTimer = null
+  let stopQueueBroadcastWatch = null
+  let lastChannelQueueAt = 0
+  let requestWallpaperQueue = null
+
+  // 主窗口读取当前激活队列（归一化为桥接歌曲结构，避免跨窗口传输冗余字段）
+  const readMainQueueMessage = () => {
+    const activeQueue =
+      ctx.playlist?.activeQueue?.value ||
+      ctx.stores.playlist?.activeQueue ||
+      null
+    const rawSongs = Array.isArray(activeQueue?.songs) ? activeQueue.songs : []
+    const songs = rawSongs.map(normalizeSong).filter(Boolean)
+    return {
+      type: 'queue',
+      queueId: activeQueue?.id ?? ctx.stores.playlist?.activeQueueId ?? null,
+      currentTrackId:
+        activeQueue?.currentTrackId ?? ctx.stores.player?.currentTrackId ?? null,
+      songs,
+    }
+  }
+
+  // 主窗口：常驻广播激活队列，并响应壁纸窗口的队列请求（不依赖 Folia 覆盖层是否打开）
+  if (!isWallpaperWindow && typeof BroadcastChannel === 'function') {
+    try {
+      queueChannel = new BroadcastChannel(WALLPAPER_QUEUE_CHANNEL)
+      const flushQueueBroadcast = () => {
+        if (queueBroadcastTimer) {
+          clearTimeout(queueBroadcastTimer)
+          queueBroadcastTimer = null
+        }
+        try {
+          queueChannel?.postMessage(readMainQueueMessage())
+        } catch (error) {
+          console.warn('[FoliaBridge] 广播播放队列失败', error)
+        }
+      }
+      queueChannel.onmessage = (event) => {
+        if (event?.data?.type === 'request-queue') flushQueueBroadcast()
+      }
+      stopQueueBroadcastWatch = ctx.vue.watch(
+        () => {
+          const activeQueue =
+            ctx.playlist?.activeQueue?.value || ctx.stores.playlist?.activeQueue || null
+          const songs = Array.isArray(activeQueue?.songs) ? activeQueue.songs : []
+          return [
+            activeQueue?.id,
+            activeQueue?.updatedAt,
+            songs.length,
+            songs[0]?.id || '',
+            songs[songs.length - 1]?.id || '',
+            activeQueue?.currentTrackId,
+            ctx.stores.player?.currentTrackId,
+          ].join('|')
+        },
+        () => {
+          if (queueBroadcastTimer) clearTimeout(queueBroadcastTimer)
+          queueBroadcastTimer = setTimeout(flushQueueBroadcast, 120)
+        },
+      )
+    } catch {
+      queueChannel = null
+    }
+  }
+
+  const announceWallpaperLyrics = (available) => {
+    if (!isWallpaperWindow) return
+    // available:false 只在此前已声明接管过时补发，避免无意义打断宿主重问节奏
+    if (!available && !claimedWallpaperLyrics) return
+    claimedWallpaperLyrics = Boolean(available)
+    window.dispatchEvent(
+      new CustomEvent(WALLPAPER_LYRICS_EVENT, { detail: { available: Boolean(available) } }),
+    )
+  }
+
+  wallpaperShared.onFrameDrawn = () => {
+    if (wallpaperSupportEnabled.value && overlayOpen.value) announceWallpaperLyrics(true)
+  }
 
   const closeOverlay = () => {
     overlayOpen.value = false
-    if (ctx.stores.player.isLyricViewOpen) ctx.player.toggleLyricView(false)
+    if (!isWallpaperWindow && ctx.stores.player.isLyricViewOpen) ctx.player.toggleLyricView(false)
   }
 
   const openOverlay = () => {
+    if (isWallpaperWindow && !wallpaperSupportEnabled.value) return
     overlayOpen.value = true
-    if (ctx.stores.player.isLyricViewOpen) ctx.player.toggleLyricView(false)
+    if (!isWallpaperWindow && ctx.stores.player.isLyricViewOpen) ctx.player.toggleLyricView(false)
   }
 
-  ctx.ui.teleport(createPlayerOverlay(ctx, overlayOpen, closeOverlay), {
+  // 壁纸窗口：从只读 SQLite 队列快照拉取激活队列（激活队列默认全量水合歌曲，缺漏时再按 queueId 取整队）
+  const refreshWallpaperQueueFromStorage = async () => {
+    try {
+      const storageApi = window.electron?.storage
+      if (!storageApi?.getPlaybackSnapshot) return
+      const snapshot = await storageApi.getPlaybackSnapshot()
+      const queues = Array.isArray(snapshot?.queues) ? snapshot.queues : []
+      const active =
+        queues.find((q) => q?.id && q.id === snapshot.activeQueueId) || queues[0] || null
+      if (!active) return
+      let rawSongs = Array.isArray(active.songs) ? active.songs : []
+      if (active.songCount > rawSongs.length && storageApi.getPlaybackQueue) {
+        const full = await storageApi.getPlaybackQueue({ queueId: active.id })
+        if (Array.isArray(full?.songs)) rawSongs = full.songs
+      }
+      const songs = rawSongs.map(normalizeSong).filter(Boolean)
+      if (!songs.length) return
+      // 刚收到主窗口实时广播时不让较慢的磁盘读取结果回盖
+      if (!wallpaperQueue.value || Date.now() - lastChannelQueueAt > 2000) {
+        wallpaperQueue.value = {
+          queueId: active.id ?? snapshot.activeQueueId ?? null,
+          currentTrackId: active.currentTrackId ?? null,
+          songs,
+        }
+      }
+    } catch (error) {
+      console.warn('[FoliaBridge] 壁纸读取播放队列快照失败', error)
+    }
+  }
+
+  if (isWallpaperWindow) {
+    if (typeof BroadcastChannel === 'function') {
+      try {
+        queueChannel = new BroadcastChannel(WALLPAPER_QUEUE_CHANNEL)
+        queueChannel.onmessage = (event) => {
+          const data = event?.data
+          if (data?.type !== 'queue' || !Array.isArray(data.songs)) return
+          lastChannelQueueAt = Date.now()
+          wallpaperQueue.value = {
+            queueId: data.queueId ?? null,
+            currentTrackId: data.currentTrackId ?? null,
+            songs: data.songs,
+          }
+        }
+      } catch {
+        queueChannel = null
+      }
+    }
+    requestWallpaperQueue = () => {
+      try {
+        queueChannel?.postMessage({ type: 'request-queue' })
+      } catch (error) {
+        console.warn('[FoliaBridge] 请求主窗口队列失败', error)
+      }
+      void refreshWallpaperQueueFromStorage()
+    }
+  }
+
+  const bridgeOptions = {
+    isWallpaperWindow,
+    wallpaperSupportEnabled,
+    wallpaperContentMode,
+    wallpaperQueue,
+    requestWallpaperQueue,
+    shared: wallpaperShared,
+  }
+
+  ctx.ui.teleport(createPlayerOverlay(ctx, overlayOpen, closeOverlay, bridgeOptions), {
     id: 'folia-style-overlay',
     className: 'folia-overlay-host',
   })
 
-  const stopLyricWatch = ctx.vue.watch(
-    () => ctx.stores.player.isLyricViewOpen,
-    (open) => {
-      if (!open) return
-      openOverlay()
-    },
-    { immediate: true, flush: 'sync' },
-  )
+  let stopLyricWatch = null
+  let stopLegacyRouteWatch = null
+  if (isWallpaperWindow) {
+    // 壁纸窗口挂载即按开关挂载 Folia 画面（不依赖 isLyricViewOpen，该值在壁纸里恒为 false）
+    overlayOpen.value = wallpaperSupportEnabled.value
 
-  const stopLegacyRouteWatch = ctx.vue.watch(
-    () => getRoutePath(ctx),
-    (path) => {
-      if (!isLegacyPluginPlayerPath(path)) return
-      ctx.router.replace(FALLBACK_PATH).catch(() => {})
-    },
-    { immediate: true },
-  )
+    // 接管歌词回执：只在 iframe 画出首帧后应答，避免宿主先卸载内置歌词造成空白；
+    // 尚未画出时不应答，由宿主超时/重试机制兜底。
+    const onWallpaperMode = (event) => {
+      const mode = event?.detail?.mode
+      if (mode === 'lyric' || mode === 'follow') wallpaperContentMode.value = mode
+      if (wallpaperSupportEnabled.value && wallpaperShared.frameDrawn && overlayOpen.value) {
+        announceWallpaperLyrics(true)
+      }
+    }
+    window.addEventListener(WALLPAPER_MODE_EVENT, onWallpaperMode)
+    removeWallpaperModeListener = () => window.removeEventListener(WALLPAPER_MODE_EVENT, onWallpaperMode)
+
+    // 初始壁纸设置与实时变更（contentMode 决定「仅歌词」透明背景）
+    const applyWallpaperState = (state) => {
+      const mode = state?.settings?.contentMode
+      if (mode === 'lyric' || mode === 'follow') wallpaperContentMode.value = mode
+    }
+    try {
+      disposeWallpaperState = window.electron?.wallpaper?.onStateChange?.(applyWallpaperState) || null
+      void Promise.resolve(window.electron?.wallpaper?.getState?.())
+        .then(applyWallpaperState)
+        .catch(() => {})
+    } catch {
+      disposeWallpaperState = null
+    }
+
+    // 开关或挂载状态变化：同步覆盖层开关与歌词接管归还
+    stopWallpaperOverlayWatch = ctx.vue.watch(overlayOpen, (open) => {
+      if (!open) {
+        wallpaperShared.frameDrawn = false
+        announceWallpaperLyrics(false)
+      }
+    })
+    stopWallpaperSupportWatch = ctx.vue.watch(wallpaperSupportEnabled, (enabled) => {
+      if (!enabled) {
+        wallpaperShared.frameDrawn = false
+        overlayOpen.value = false
+        announceWallpaperLyrics(false)
+      } else if (!overlayOpen.value) {
+        overlayOpen.value = true
+      }
+    })
+  }
+
+  // 跨窗口开关同步：主窗口改 localStorage 后，壁纸窗口经 storage 事件实时启停
+  const onStorage = (event) => {
+    if (event && event.key !== WALLPAPER_SUPPORT_STORAGE_KEY && event.key !== null) return
+    wallpaperSupportEnabled.value = readWallpaperSupportEnabled()
+  }
+  window.addEventListener('storage', onStorage)
+  removeStorageListener = () => window.removeEventListener('storage', onStorage)
+
+  if (!isWallpaperWindow) {
+    stopLyricWatch = ctx.vue.watch(
+      () => ctx.stores.player.isLyricViewOpen,
+      (open) => {
+        if (!open) return
+        openOverlay()
+      },
+      { immediate: true, flush: 'sync' },
+    )
+
+    stopLegacyRouteWatch = ctx.vue.watch(
+      () => getRoutePath(ctx),
+      (path) => {
+        if (!isLegacyPluginPlayerPath(path)) return
+        ctx.router.replace(FALLBACK_PATH).catch(() => {})
+      },
+      { immediate: true },
+    )
+  }
 
   ctx.dispose(() => {
-    stopLyricWatch()
-    stopLegacyRouteWatch()
+    if (queueBroadcastTimer) clearTimeout(queueBroadcastTimer)
+    queueBroadcastTimer = null
+    stopQueueBroadcastWatch?.()
+    try {
+      queueChannel?.close()
+    } catch {
+      // 关闭失败忽略
+    }
+    queueChannel = null
+    removeWallpaperModeListener?.()
+    removeStorageListener?.()
+    disposeWallpaperState?.()
+    stopWallpaperOverlayWatch?.()
+    stopWallpaperSupportWatch?.()
+    stopLyricWatch?.()
+    stopLegacyRouteWatch?.()
     closeOverlay()
+    announceWallpaperLyrics(false)
   })
 }
 

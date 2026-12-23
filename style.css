@@ -87,3 +87,26 @@ html.app-background-transparent:has(body.folia-transparent-bg)::before {
   background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
 }
+/* ===== 宿主桌面动态壁纸模式 ===== */
+/* 壁纸画面只读不交互：不抢桌面指针事件、隐藏拖拽条与关闭按钮，层级对齐宿主歌词层（1300） */
+.folia-bridge-page.folia-bridge-wallpaper {
+  z-index: 1300;
+  -webkit-app-region: no-drag;
+  pointer-events: none;
+}
+.folia-bridge-page.folia-bridge-wallpaper .folia-bridge-drag-strip,
+.folia-bridge-page.folia-bridge-wallpaper .folia-bridge-close {
+  display: none;
+}
+.folia-bridge-page.folia-bridge-wallpaper .folia-bridge-frame {
+  pointer-events: none;
+}
+/* 「仅歌词」模式：覆盖层与 iframe 背景全透明，透出系统桌面（含宿主压暗/浮尘层） */
+.folia-bridge-page.folia-bridge-clear-wallpaper,
+.folia-bridge-page.folia-bridge-clear-wallpaper .folia-bridge-frame,
+body.folia-transparent-bg .folia-bridge-page.folia-bridge-clear-wallpaper {
+  background: transparent !important;
+}
+.folia-bridge-page.folia-bridge-clear-wallpaper .folia-bridge-loading {
+  display: none;
+}

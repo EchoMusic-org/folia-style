@@ -693,3 +693,30 @@ body.folia-scene-on #subtitle-bar{display:none!important}
   box-shadow:0 0 4px var(--st-line2);
 }
 .ctrl-climax-tick[hidden]{display:none}
+
+/* ===== 宿主桌面动态壁纸模式（由 bridge.html 按 echo-folia:wallpaper / init 挂类） ===== */
+/* 壁纸画面只读：隐藏窗口控制、关闭按钮、设置入口/菜单、队列面板与底部播放控制条（含旧副歌条） */
+html.folia-wallpaper-active #win-controls,
+html.folia-wallpaper-active #close-overlay-btn,
+html.folia-wallpaper-active #settings-btn,
+html.folia-wallpaper-active #settings-menu,
+html.folia-wallpaper-active #queue-panel,
+html.folia-wallpaper-active #bottom-bar{display:none!important}
+
+/* 「仅歌词」模式：根层与所有背景层透明/隐藏，只保留歌词模式层透出系统桌面 */
+html.folia-wallpaper-clear,
+html.folia-wallpaper-clear body{background:transparent!important}
+html.folia-wallpaper-clear #folia-bg-host,
+html.folia-wallpaper-clear #folia-scene-root,
+html.folia-wallpaper-clear #geo-layer,
+html.folia-wallpaper-clear #blur-bg-layer,
+html.folia-wallpaper-clear .center-glow,
+html.folia-wallpaper-clear #lyrics-layer{display:none!important}
+
+/* 壁纸帧率契约冻结态：iframe 内 CSS 动画一并停住（宿主只给顶层文档挂 wallpaper-frozen） */
+html.folia-wallpaper-frozen *,
+html.folia-wallpaper-frozen *::before,
+html.folia-wallpaper-frozen *::after{
+  animation-play-state:paused!important;
+  transition:none!important;
+}

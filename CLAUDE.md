@@ -130,9 +130,12 @@ INTEGRATION.md           # bridge.html 接入规范（历史文档，集成已�
 - `echo-folia:spectrum`：`{bins, waveform, rms, peak, state, timePos}`；注意 S.bass/mid/treble 值域为 0~200（bins 均值/255*200），bridge 的 `normBand` 归一到 0~1 后才传给模式/背景
 - `echo-folia:touchpad`：`TouchpadFrame` 原始触点帧（`{device, contacts:[{id,x,y,tip,confident}], scanTime?, widthMm?, heightMm?}`），仅照片墙主模式消费；抬手以 `tip:false` 标记，空数组只在宿主失焦/隐藏/停用补发
 - `echo-folia:appearance`：歌词字体族变化时推送
+- `echo-folia:wallpaper`：`{active, mode:'follow'|'lyric', clearBackground}` 壁纸状态推送（主窗口 active 恒 false）；首次快照经 `echo-folia:init` 的 `payload.wallpaper` 下发。壁纸「仅歌词」（clearBackground）时 bridge 挂 `html.folia-wallpaper-clear`、销毁背景实例并停喂背景/场景帧、只驱动主歌词模式；普通壁纸（active）挂 `html.folia-wallpaper-active` 隐藏所有控制按钮与底栏
 
 iframe → 宿主（`bridge.html` 内 `parent.postMessage`）：
 - `echo-folia:ready`：iframe 完成初始化
+- `echo-folia:wallpaper-drawn`：壁纸窗口内首帧已驱动主模式渲染，宿主收到后才回 `echomusic:wallpaper-lyrics {available:true}` 接管歌词（避免提前卸载内置歌词造成空白）
+- `echo-folia:wallpaper-support`：`{enabled}` 样式设置「全局」页「动态壁纸支持」开关变更通知，宿主写宿主窗口 localStorage `folia-wallpaperSupportEnabled`（默认 true），壁纸窗口 `index.js` 经 `storage` 事件实时挂载/卸载覆盖层并归还/声明歌词接管
 - `echo-folia:background-mode`：每次 switchToBackground 后上报当前背景模式；宿主据此挂/摘 `body.folia-transparent-bg`（透明模式下 style.css 让出覆盖层背景、隐藏 `.main-layout`），并回推 `echo-folia:window-background`；宿主收到非 transparent 时结束毛玻璃临时接管
 - `echo-folia:request-snapshot`：请求重推快照+歌词+位置
 - `echo-folia:touchpad-need`：`{enabled}` 照片墙主模式激活/停用通知，宿主据此按需订阅/退订原生触控板（其他模式不读设备）
@@ -150,7 +153,11 @@ iframe → 宿主（`bridge.html` 内 `parent.postMessage`）：
 - `window.FoliaBridge`：对样式设置窗口的桥接 API（状态快照 getState + 全部设置动作 setAnimMode/setIntensity/applyModeTuning/setBackgroundMode/applyBgTuning/setCoverBlur/透明接管/URL 背景增删选/字体三应用/歌词过滤/时间矫正/onFrame 实时帧订阅/setMainModePaused）。
 - 窗口（`window/style-window.js`）暴露 `window.FoliaStyleWindow = { open, close, isOpen, onModeChange, onBackgroundChange, onCoverBlurChange, onTransparentStateChange, onLyricSettingsChange, onAppearanceChange }`；bridge 状态变化时调用对应回调刷新窗口控件。窗口打开时 `setMainModePaused(true)` 暂停主页面模式/背景 tick（GPU 让给预览舞台），关闭恢复。
 - 时间轴：宿主 `position` 事件只在事件/心跳时发；iframe 用 `getLocalTimeMs()` 做本地外推，加上用户 `folia-timeOffset`（localStorage 存的歌词矫正秒数）得到 `effectiveLyricTimeMs()`——只影响歌词显示，绝不改真实播放进度。
-- 设置存储（localStorage）：`folia-animMode`（模式 id，旧 id 自动经 `FoliaRegistry.resolveId` 映射）、`folia-intensity`（calm/normal/chaotic）、`folia-backgroundMode`（7 种背景）、`folia-randomModePerSong`（每歌随机开关）、`folia-randomPool`（随机池模式 id 数组，空 = 全部）、`folia-tuning-<modeId>`（20 种模式样式参数 JSON，schema 与归一化在 `runtime/tunings.js`）、`folia-bgtuning-<bgId>`（背景参数 JSON：common 的 opacity/暗角 + latent/monet/nomand 全套）、`folia-appearance`（字体 tab + 字幕 tab：fontScale/fontWeight/visualizerOpacity/subtitle{enabled,opacity,background,upcomingBlur,fontScale}）、`folia-timeOffset`、`folia-lyricFilterEnabled/folia-lyricFilterRegex`、`folia-coverBlur`、`folia-urlBackgrounds`（url 背景列表 JSON）、`folia-transparentOpacity`（透明背景滑块覆盖值 0~100）、`folia-transparentFrost`（毛玻璃三段持久选择 off/foreground/always，null=跟随宿主）。滑块与三段均为歌词页专属偏好：进入歌词页自动应用（接管宿主），退出歌词页由宿主回写快照还原，不写主程序持久设置。
+- 设置存储（localStorage）：`folia-animMode`（模式 id，旧 id 自动经 `FoliaRegistry.resolveId` 映射）、`folia-intensity`（calm/normal/chaotic）、`folia-backgroundMode`（7 种背景）、`folia-randomModePerSong`（每歌随机开关）、`folia-randomPool`（随机池模式 id 数组，空 = 全部）、`folia-tuning-<modeId>`（20 种模式样式参数 JSON，schema 与归一化在 `runtime/tunings.js`）、`folia-bgtuning-<bgId>`（背景参数 JSON：common 的 opacity/暗角 + latent/monet/nomand 全套）、`folia-appearance`（字体 tab + 字幕 tab：fontScale/fontWeight/visualizerOpacity/subtitle{enabled,opacity,background,upcomingBlur,fontScale}）、`folia-timeOffset`、`folia-lyricFilterEnabled/folia-lyricFilterRegex`、`folia-coverBlur`、`folia-urlBackgrounds`（url 背景列表 JSON）、`folia-transparentOpacity`（透明背景滑块覆盖值 0~100）、`folia-transparentFrost`（毛玻璃三段持久选择 off/foreground/always，null=跟随宿主）、`folia-wallpaperSupportEnabled`（动态壁纸支持开关，默认 true；同时镜像写宿主窗口 localStorage 供壁纸窗口读取）。滑块与三段均为歌词页专属偏好：进入歌词页自动应用（接管宿主），退出歌词页由宿主回写快照还原，不写主程序持久设置；壁纸窗口内一律跳过窗口材质接管、设置回写与歌词网络请求。
+
+壁纸窗口队列来源（照片墙等依赖 `queue` 的模式）：壁纸窗口不水合 `playlist` store，本地队列可能只有当前一首，因此 `index.js` 在壁纸模式用 `wallpaperQueue` 覆盖 `getQueueState()`——主窗口常驻经 `BroadcastChannel('folia-style-wallpaper-queue')` 监听激活队列签名广播归一化歌曲列表并应答 `request-queue`，壁纸窗口同时用只读 `window.electron.storage.getPlaybackSnapshot()`（激活队列原生全量水合，缺漏再调 `getPlaybackQueue`）做首次/兜底读取，队列更新后重推 `echo-folia:snapshot`。
+
+壁纸帧率契约由 `bridge.html` 内直接处理：监听 `window` `message` 中 `channel==='echomusic:wallpaper-frame'`，包装 `window.requestAnimationFrame/cancelAnimationFrame` 按 `fps` 节流、`frozen` 停排帧并给根节点挂 `folia-wallpaper-frozen` 停 CSS 动画，每次收到设定即 `parent.postMessage({channel:'echomusic:wallpaper-frame-ack'})` 回执宿主 `pluginFrameGate`。未收到契约消息前保持原生 rAF 不变。
 - 背景切换幂等（同 id 重复调用返回现有实例）；config 由 `buildBackgroundConfig(mode)` 组装（common 的 `useCoverColorBg` 跟随 `folia-coverBlur`，opacity/暗角来自 `folia-bgtuning-common`；latent/monet/nomand 整包来自 tuning；transparent/url 维持原专用通道）。背景参数变更经 `applyBgTuning` 销毁重建实例。
 
 新增模式的路径：按 `TRANSPILE_GUIDE.md` 写 `modes/xxx.js`（工厂 `window.FoliaModeXxx.create(tuning)`，tuning 接线见模式接口一节）→ `runtime/registry.js` 注册（大体量模式用模块数组）→ `runtime/tunings.js` 加 schema（无可调参数则不加，窗口显示"这个样式没有参数"）。样式架与设置列由 schema 驱动，无需改窗口代码。vendor 依赖（pixi/three/pretext）由注册表在加载模式前自动懒加载。

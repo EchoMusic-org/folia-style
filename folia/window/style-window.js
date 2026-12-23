@@ -1322,6 +1322,21 @@
       }))
       colBody.appendChild(beatCard)
     }
+
+    // 桌面动态壁纸支持开关（默认开启）：开启后宿主壁纸窗口由 Folia 接管歌词画面
+    colBody.appendChild(Kit.groupTitle('桌面动态壁纸'))
+    var wallpaperCard = Kit.el('div', 'fsw-card')
+    var wallpaperControl = Kit.switchControl({
+      value: st.wallpaperSupportEnabled !== false,
+      onChange: function (v) {
+        bridge().setWallpaperSupportEnabled(v)
+        renderTab()
+      }
+    })
+    wallpaperCard.appendChild(Kit.row('动态壁纸支持', wallpaperControl.root, {
+      hint: '开启桌面动态壁纸时由 Folia 绘制歌词画面。关闭后壁纸回退为主程序内置歌词'
+    }))
+    colBody.appendChild(wallpaperCard)
     tabRefreshers.global = function () { renderTab() }
   }
 
