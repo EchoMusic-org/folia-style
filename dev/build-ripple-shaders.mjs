@@ -69,6 +69,92 @@ function parseCliArgs(argv) {
     };
 }
 
+// 连续二维 simplex 噪声（标准 Ashima 实现，WGSL f32 下连续无晶格断点）
+const SNOISE_FIX_HELPER_WGSL = [
+    '// 连续二维 simplex 噪声：替代 .cso 反编译后在晶格边界产生阶跃失真的两段内联噪声块',
+    'fn srMod289v3(x: vec3<f32>) -> vec3<f32> { return x - floor(x * (1.0 / 289.0)) * 289.0; }',
+    'fn srMod289v2(x: vec2<f32>) -> vec2<f32> { return x - floor(x * (1.0 / 289.0)) * 289.0; }',
+    'fn srPermute(v: vec3<f32>) -> vec3<f32> { return srMod289v3(((v * 34.0) + 1.0) * v); }',
+    'fn snoiseRipple(v: vec2<f32>) -> f32 {',
+    '  let C = vec4<f32>(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);',
+    '  var i = floor(v + vec2<f32>(dot(v, C.yy)));',
+    '  let x0 = v - i + vec2<f32>(dot(i, C.xx));',
+    '  let i1 = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), x0.x > x0.y);',
+    '  var x12 = vec4<f32>(x0.x, x0.y, x0.x, x0.y) + vec4<f32>(C.x, C.x, C.z, C.z);',
+    '  x12 = vec4<f32>(x12.x - i1.x, x12.y - i1.y, x12.z, x12.w);',
+    '  i = srMod289v2(i);',
+    '  let p = srPermute(srPermute(vec3<f32>(i.y) + vec3<f32>(0.0, i1.y, 1.0)) + vec3<f32>(i.x) + vec3<f32>(0.0, i1.x, 1.0));',
+    '  var m = max(vec3<f32>(0.5) - vec3<f32>(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), vec3<f32>(0.0));',
+    '  m = m * m; m = m * m;',
+    '  let x = 2.0 * fract(p * C.www) - 1.0;',
+    '  let h = abs(x) - 0.5;',
+    '  let ox = floor(x + vec3<f32>(0.5));',
+    '  let a0 = x - ox;',
+    '  m = m * (1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h));',
+    '  let g = vec3<f32>(a0.x * x0.x + h.x * x0.y, a0.y * x12.x + h.y * x12.y, a0.z * x12.z + h.z * x12.w);',
+    '  return 130.0 * dot(m, g);',
+    '}',
+].join('\n');
+
+/**
+ * 修复源背景着色器 AudioVisualizerEffect 的直线色彩断层：
+ * 源从 .cso 静态反编译内联的两段 simplex 噪声存在 mod/hash 翻译与精度缺陷，输出在三角晶格边界跳变
+ * （实测单步跳变达 0.8/1.0，正常 <0.04），经域扭曲与 LUT 映射后在画面形成多边形直线折痕。
+ * 用同输入、同输出量纲的连续标准 simplex 替换两段块：
+ *  - 块1（_val131.._val186）：输入 r4.zw，原输出 r0.z = dot*65+0.5 = snoise*0.5+0.5（后段仅 r0.z 活跃读取）；
+ *  - 块2（_val316.._val370）：输入 v2*20，原输出 r0.y = dot(m,g) = snoise/130（后段仅 r0.y 活跃读取）。
+ * 两块其余临时寄存器写通道均经静态活跃性分析确认在后续读取前被完整覆写，替换不串改下游状态。
+ */
+function patchBackgroundWgsl(bgSrc) {
+    const lines = bgSrc.split('\n');
+    const out = [];
+    let mode = 0;
+    let skipped1 = 0;
+    let skipped2 = 0;
+    for (const line of lines) {
+        if (line.includes('let _val131 =')) {
+            if (mode !== 0) throw new Error('块1标记出现顺序异常');
+            mode = 1;
+            out.push('    var _tmpRipN1 = r0; _tmpRipN1.z = snoiseRipple(vec2<f32>(r4.z, r4.w)) * 0.5 + 0.5; r0 = _tmpRipN1;');
+            continue;
+        }
+        if (mode === 1) {
+            if (line.includes('let _val187 =')) {
+                mode = 0;
+                out.push(line);
+            } else {
+                skipped1 += 1;
+            }
+            continue;
+        }
+        if (line.includes('let _val316 =')) {
+            if (mode !== 0) throw new Error('块2标记出现顺序异常');
+            mode = 2;
+            out.push('    var _tmpRipN2 = r0; _tmpRipN2.y = snoiseRipple(v2 * 20.0) / 130.0; r0 = _tmpRipN2;');
+            continue;
+        }
+        if (mode === 2) {
+            if (line.includes('let _val371 =')) {
+                mode = 0;
+                out.push(line);
+            } else {
+                skipped2 += 1;
+            }
+            continue;
+        }
+        out.push(line);
+    }
+    if (mode !== 0 || skipped1 !== 57 || skipped2 !== 56) {
+        throw new Error(`背景 simplex 块替换边界不符：mode=${mode} skipped1=${skipped1}（期望57） skipped2=${skipped2}（期望56）`);
+    }
+    const patched = `${SNOISE_FIX_HELPER_WGSL}\n${out.join('\n')}`;
+    // 片元入口元数据与后续 uniform 结构保持不变
+    if (!patched.includes('fn psAudioVis(v2: vec2<f32>) -> vec4<f32>') || !patched.includes('return o0;')) {
+        throw new Error('背景 WGSL 修补后缺少 psAudioVis 入口或 return o0');
+    }
+    return patched;
+}
+
 /** 纯文本解析源 HTML（不执行源内脚本），返回要写入产物的数据对象。 */
 function parseSource(html) {
     // SKIN_MATERIALS：单行 JSON 数组，共 7 组皮肤材质
@@ -120,7 +206,17 @@ function parseSource(html) {
     if (totalWgslLength !== EXPECTED_WGSL_TOTAL_LENGTH) {
         throw new Error(`WGSL_SOURCES 源码总长度应为 ${EXPECTED_WGSL_TOTAL_LENGTH}，实际为 ${totalWgslLength}`);
     }
-    const sources = Object.fromEntries(EXPECTED_SOURCE_KEYS.map((key) => [key, parsedSources[key]]));
+    const rawSources = Object.fromEntries(EXPECTED_SOURCE_KEYS.map((key) => [key, parsedSources[key]]));
+    // 仅背景着色器替换两段损坏的 simplex 噪声块以消除直线色彩断层，其余 6 个文字着色器保持源原文逐字符不变
+    const sources = {
+        ...rawSources,
+        AudioVisualizerEffect: patchBackgroundWgsl(rawSources.AudioVisualizerEffect),
+    };
+    for (const key of EXPECTED_SOURCE_KEYS) {
+        if (key !== 'AudioVisualizerEffect' && sources[key] !== rawSources[key]) {
+            throw new Error(`非背景着色器 ${key} 不应被修改`);
+        }
+    }
 
     // WGSL_COMMON：模板字符串原文（保留原始换行）
     const commonMatch = html.match(/const WGSL_COMMON = `([\s\S]*?)`;/);
@@ -205,7 +301,7 @@ function selfCheck(code, expected, outFile) {
     }
     for (const key of Object.keys(expected.sources)) {
         if (typeof actual.sources?.[key] !== 'string' || actual.sources[key] !== expected.sources[key]) {
-            throw new Error(`产物自校验失败：sources[${key}] 与源 WGSL 不是逐字符全等`);
+            throw new Error(`产物自校验失败：sources[${key}] 与期望 WGSL（背景含 simplex 断层修正）不是逐字符全等`);
         }
     }
     for (const field of ['common', 'sources', 'fragments', 'lutUrl', 'materials', 'palettes']) {
