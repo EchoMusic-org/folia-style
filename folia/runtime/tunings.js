@@ -564,7 +564,7 @@
         ]},
         { title: '配色与文字', keys: [
           { key: 'palette', label: '波纹配色', type: 'picture', columns: 3, below: true, options: [
-            { value: 'theme', label: '跟随封面' }, { value: 'purple', label: '星黛紫' },
+            { value: 'theme', label: '主程序强调色' }, { value: 'purple', label: '星黛紫' },
             { value: 'blue', label: '冰川蓝' }, { value: 'orange', label: '落日橙' },
             { value: 'green', label: '翡翠绿' }, { value: 'pink', label: '玫瑰粉' }
           ], default: 'theme' },

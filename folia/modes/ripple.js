@@ -380,6 +380,9 @@
       var W = size.W
       var H = size.H
 
+      // 主程序强调色若在 tick 间变化（getter 直读），即使未触发 setTheme 也在下一帧更新三元组与文字颜色
+      if (TUNING.palette === 'theme') applyTheme(theme)
+
       if (!pausedForWave && !forceRender && !dirty && lastRenderedTextMs === textPlayMs && lastRenderedW === W && lastRenderedH === H) {
         return
       }

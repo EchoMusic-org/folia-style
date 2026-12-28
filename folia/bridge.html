@@ -224,6 +224,18 @@ function applyLyricFontFamily(family){
   foliaLyricFontFamily=f
   document.documentElement.style.setProperty('--lyric-font-family',f||foliaDefaultFont)
 }
+// 主程序强调色（主程序 themeStore.accentColor，由宿主侧 init/appearance 消息下发）
+var foliaHostAccentColor=''
+window.foliaGetHostAccentColor=function(){return foliaHostAccentColor}
+function applyHostAccentColor(color){
+  var next=String(color||'').trim()
+  if(next===foliaHostAccentColor)return
+  foliaHostAccentColor=next
+  if(typeof broadcastTheme==='function')broadcastTheme()
+  if(window.FoliaStyleWindow&&window.FoliaStyleWindow.onThemeSourceChange){
+    try{window.FoliaStyleWindow.onThemeSourceChange()}catch(e){}
+  }
+}
 // 字重覆盖：0 = 自动（各模式内置字重），100~900 = 全局覆盖（模式经 foliaGetLyricFontWeight 取值）
 window.foliaGetLyricFontWeight=function(fallback){
   var appearance=window.FoliaTunings?window.FoliaTunings.getAppearance():null
@@ -1093,6 +1105,9 @@ window.addEventListener('message',function(ev){
       if(init.lyricFontFamily){
         applyLyricFontFamily(init.lyricFontFamily);
       }
+      if(init.hostAccentColor!==undefined){
+        applyHostAccentColor(init.hostAccentColor);
+      }
       break;
     case'echo-folia:wallpaper':
       applyWallpaperState(d.payload||{});
@@ -1217,6 +1232,9 @@ window.addEventListener('message',function(ev){
       var appearancePayload=d.payload||{};
       if(appearancePayload.lyricFontFamily){
         applyLyricFontFamily(appearancePayload.lyricFontFamily);
+      }
+      if(appearancePayload.hostAccentColor!==undefined){
+        applyHostAccentColor(appearancePayload.hostAccentColor);
       }
       break;
     case'echo-folia:window-background':

@@ -308,7 +308,11 @@
   }
 
   function cacheKey(modeId, theme, sampleId) {
-    return modeId + '::' + themeKeyOf(theme) + '::' + (sampleId || 'default')
+    var hostAccent = ''
+    if (modeId === 'ripple' && typeof window.foliaGetHostAccentColor === 'function') {
+      try { hostAccent = window.foliaGetHostAccentColor() || '' } catch (e) { hostAccent = '' }
+    }
+    return modeId + '::' + themeKeyOf(theme) + '::' + hostAccent + '::' + (sampleId || 'default')
   }
 
   function cachePut(key, node) {

@@ -658,37 +658,72 @@
   // ==========================================================================
   // 6. 主题三色派生
   // ==========================================================================
+  function rgb01ToHsv01(rgb) {
+    var r = rgb[0], g = rgb[1], b = rgb[2]
+    var mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn
+    var h = 0
+    if (d > 1e-6) {
+      if (mx === r) h = ((g - b) / d) % 6
+      else if (mx === g) h = (b - r) / d + 2
+      else h = (r - g) / d + 4
+      h /= 6
+      if (h < 0) h += 1
+    }
+    return [h, mx === 0 ? 0 : d / mx, mx]
+  }
+
+  function hsv01ToRgb(h, s, v) {
+    h = ((h % 1) + 1) % 1
+    var i = Math.floor(h * 6), f = h * 6 - i
+    var p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s)
+    switch (i % 6) {
+      case 0: return [v, t, p]
+      case 1: return [q, v, p]
+      case 2: return [p, v, t]
+      case 3: return [p, q, v]
+      case 4: return [t, p, v]
+      default: return [v, p, q]
+    }
+  }
+
+  // 源 tripleFromAccent（index.html:173-183）：以强调色 HSV 旋转派生 [c1,c2,c3]；低饱和/低明度返回 null
+  function tripleFromAccentRgb(rgb) {
+    var hsv = rgb01ToHsv01(rgb)
+    if (hsv[1] < 0.11 || hsv[2] < 0.11) return null
+    var baseH = hsv[0]
+    return [
+      hsv01ToRgb(baseH, 0.72, 0.92),
+      hsv01ToRgb(baseH + 0.04, 0.32, 1.0),
+      hsv01ToRgb(baseH - 0.03, 0.68, 0.26)
+    ]
+  }
+
   function deriveThemeTriple(theme, palette) {
     if (palette !== 'theme') {
       return paletteToTriple(findPalette(palette))
     }
 
-    var chosen = null
-    if (theme && typeof theme === 'object') {
-      var accent = parseCssColor01(theme.accentColor)
-      if (accent) {
-        var hslA = rgb01ToHsl(accent)
-        if (hslA.s >= 0.12 && hslA.l >= 0.12) chosen = hslA
-      }
-      if (!chosen) {
-        var secondary = parseCssColor01(theme.secondaryColor)
-        if (secondary) {
-          var hslB = rgb01ToHsl(secondary)
-          if (hslB.s >= 0.14 && hslB.l >= 0.12) chosen = hslB
-        }
-      }
-    }
-    if (!chosen) {
-      // 低饱和/低明度或解析失败 → 回退星黛紫预设
-      return paletteToTriple(findPalette('purple'))
+    // 真实运行环境：主程序强调色只认 bridge 的 foliaGetHostAccentColor（即主程序 themeStore.accentColor），
+    // 不再取 Folia 内置主题点缀色 accentHue（该值常是黄色点缀色导致“始终黄色”）。
+    // 仅在未挂桥接 getter 的独立测试/调用场景下兼容使用传入 theme.accentColor / secondaryColor。
+    var candidates = []
+    if (typeof window.foliaGetHostAccentColor === 'function') {
+      var hostAccent = ''
+      try { hostAccent = String(window.foliaGetHostAccentColor() || '').trim() } catch (e) { hostAccent = '' }
+      if (hostAccent) candidates.push(hostAccent)
+    } else if (theme && typeof theme === 'object') {
+      if (theme.accentColor) candidates.push(theme.accentColor)
+      if (theme.secondaryColor) candidates.push(theme.secondaryColor)
     }
 
-    var h = chosen.h
-    var sA = chosen.s
-    var c1 = hslToRgb01(h, clamp(sA, 0.58, 0.86), 0.64)
-    var c2 = hslToRgb01((h + 14) % 360, clamp(sA * 0.42, 0.20, 0.40), 0.88)
-    var c3 = hslToRgb01((h - 11 + 360) % 360, 0.50, 0.19)
-    return [c1, c2, c3]
+    for (var i = 0; i < candidates.length; i++) {
+      var rgb = parseCssColor01(candidates[i])
+      if (!rgb) continue
+      var triple = tripleFromAccentRgb(rgb)
+      if (triple) return triple
+    }
+    // 主程序强调色低饱和/低明度（灰阶）或缺失 → 回退星黛紫预设
+    return paletteToTriple(findPalette('purple'))
   }
 
   window.FoliaRippleWave = {

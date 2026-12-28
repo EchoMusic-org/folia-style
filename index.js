@@ -553,6 +553,20 @@ function createPlayerFrame(ctx, closeOverlay, bridgeOptions) {
       }
 
       // 获取宿主歌词字体设置
+      // 主程序强调色（主窗口 themeStore.accentColor；跨窗口快照 appearance.accentColor 同样取该值）
+      let hostAccentColorCache = ''
+      const readHostAccentColor = () => {
+        const direct = String(ctx.stores.theme?.accentColor || '').trim()
+        if (direct && !isWallpaperWindow) return direct
+        return hostAccentColorCache || direct
+      }
+      const applySnapshotAccent = (value) => {
+        const next = String(value || '').trim()
+        if (!next || next === hostAccentColorCache) return
+        hostAccentColorCache = next
+        if (ready && !disposed) pushAppearance()
+      }
+
       const buildAppearancePayload = () => {
         const settings = ctx.stores.settings || ctx.settings
         let lyricFontFamily = ''
@@ -565,6 +579,7 @@ function createPlayerFrame(ctx, closeOverlay, bridgeOptions) {
         }
         return {
           lyricFontFamily: String(lyricFontFamily || '').trim(),
+          hostAccentColor: readHostAccentColor(),
         }
       }
 
@@ -708,6 +723,7 @@ function createPlayerFrame(ctx, closeOverlay, bridgeOptions) {
             String(settings?.lyricFont || ''),
             String(settings?.globalFont || ''),
             buildAppearancePayload().lyricFontFamily,
+            String(ctx.stores.theme?.accentColor || ''),
           ].join('::'),
           () => {
             if (!ready || disposed) return
@@ -1051,7 +1067,7 @@ function createPlayerFrame(ctx, closeOverlay, bridgeOptions) {
                 directEnter: true,
                 pluginVersion: String(ctx.manifest?.version || ''),
                 hostControls: buildHostControlsPayload(),
-                lyricFontFamily: buildAppearancePayload().lyricFontFamily,
+                ...buildAppearancePayload(),
                 // 窗口背景有效状态：transparent 背景在 ready 前已挂载，靠 init 补齐 scrim 状态
                 windowBackground: readWindowBackgroundState(readWindowBgPreference()),
                 // 桌面壁纸初始状态（主窗口为 active:false，壁纸窗口按 contentMode 决定仅歌词透明）
@@ -1194,6 +1210,16 @@ function createPlayerFrame(ctx, closeOverlay, bridgeOptions) {
         initVolumeWatch()
         initClimaxWatch()
         initFontWatch()
+        try {
+          ctx.appearance.getSnapshot().then((appearance) => {
+            applySnapshotAccent(appearance?.accentColor)
+          }).catch(() => {})
+          ctx.appearance.onSnapshot((appearance) => {
+            applySnapshotAccent(appearance?.accentColor)
+          })
+        } catch (error) {
+          console.warn('[FoliaBridge] 订阅主程序强调色快照失败', error)
+        }
         startPositionHeartbeat()
         if (!isWallpaperWindow) bindHostControlsRefresh()
 
