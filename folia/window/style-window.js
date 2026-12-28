@@ -249,7 +249,8 @@
       sonnet: { thin: true }, tempera: { blocks: true }, lumiere: { glow: true },
       hanabi: { burst: true }, nebbia: { fog: true }, machi: { frame: true },
       claddagh: { ring: true }, pendolo: { arc: true }, cappella: { dots: true },
-      diorama: { depth: true }, still: { flat: true }, tune: { pixel: true, arc: true }
+      diorama: { depth: true }, still: { flat: true }, tune: { pixel: true, arc: true },
+      ripple: { ring: true, arc: true, glow: true }
     }
     var v = variants[modeId] || {}
     var fontStack = v.serif ? 'Georgia, "Noto Serif SC", serif' : '"PingFang SC", "Microsoft YaHei", sans-serif'

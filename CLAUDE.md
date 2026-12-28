@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 插件的作用是替换宿主内置的歌词页——当宿主 `player.isLyricViewOpen` 变为 true 时，本插件挂载一个全屏覆盖层，在其中用 `<iframe>` 加载 `folia/bridge.html`（独立的可视化前端），通过 `postMessage` 与宿主双向通信。
 
-歌词动画体系是 **folia-major（React 项目）19 种歌词可视化模式的原生 JS 一比一复刻** + 1 种移植自 KUGOU-WAVE 首页漫游墙的照片墙样式（共 20 种；另含其 6 种背景系统与封面取色主题，另有自研 transparent 透明背景）。歌词数据不用原版的解析管线，而是沿用本插件现有获取方式：宿主 Pinia lyric store → `index.js` 归一化毫秒行 → postMessage → iframe 内适配为原版 Line 结构（秒）。
+歌词动画体系是 **folia-major（React 项目）19 种歌词可视化模式的原生 JS 一比一复刻** + 1 种移植自 KUGOU-WAVE 首页漫游墙的照片墙样式（共 21 种；另含其 6 种背景系统与封面取色主题，另有自研 transparent 透明背景）。歌词数据不用原版的解析管线，而是沿用本插件现有获取方式：宿主 Pinia lyric store → `index.js` 归一化毫秒行 → postMessage → iframe 内适配为原版 Line 结构（秒）。
 
 没有构建、没有测试、没有 lint 配置。所有 JS 都是运行时直接由宿主/浏览器执行的源码——修改后直接由 EchoMusic 加载即可，不需要打包。
 
@@ -45,8 +45,8 @@ INTEGRATION.md           # bridge.html 接入规范（历史文档，集成已�
     lyrics-data.js         # 行数据适配（宿主毫秒行 → 原版 Line 秒制 + renderHints 推导 + 行索引查找）
     tunings.js             # 样式参数数据层：19 模式 + 背景的 schema（键/label/范围/默认）+ 读写/归一化/持久化 + 外观（字体/字幕/透明度）+ 随机池
     subtitle-overlay.js    # 共享底部字幕（翻译/罗马音 + 下一句预览；读取 folia-appearance.subtitle 设置）
-    registry.js            # 20 种模式注册表（id/label/文件清单/vendor 懒加载/旧 id 映射；switchMode 传 tuning，previewCreate 供舞台用；smaa 为可选 vendor，缺失/加载失败只降级 FXAA 不阻断模式）
-  modes/                 # 20 种模式；统一接口 create(tuning) → { id, mount, setTheme, setLines, setFontScale, [setTuning], tick(frameState), destroy }
+    registry.js            # 21 种模式注册表（id/label/文件清单/vendor 懒加载/旧 id 映射；switchMode 传 tuning，previewCreate 供舞台用；smaa 为可选 vendor，缺失/加载失败只降级 FXAA 不阻断模式）
+  modes/                 # 21 种模式；统一接口 create(tuning) → { id, mount, setTheme, setLines, setFontScale, [setTuning], tick(frameState), destroy }
     classic.js liuguang 已并入  # 流光（原版 classic，逐词弹性 + 双层发光，默认模式；tuning: wordSpacing）
     cadenza.js             # 心象（pretext 排版 + hero 强调 + 碰撞回避散落 + 指数平滑逐帧驱动；tuning: fontScale/widthRatio/motionAmount/glowIntensity 插件扩展）
     partita.js             # 云阶（分块 stagger + 引导线）
@@ -153,7 +153,7 @@ iframe → 宿主（`bridge.html` 内 `parent.postMessage`）：
 - `window.FoliaBridge`：对样式设置窗口的桥接 API（状态快照 getState + 全部设置动作 setAnimMode/setIntensity/applyModeTuning/setBackgroundMode/applyBgTuning/setCoverBlur/透明接管/URL 背景增删选/字体三应用/歌词过滤/时间矫正/onFrame 实时帧订阅/setMainModePaused）。
 - 窗口（`window/style-window.js`）暴露 `window.FoliaStyleWindow = { open, close, isOpen, onModeChange, onBackgroundChange, onCoverBlurChange, onTransparentStateChange, onLyricSettingsChange, onAppearanceChange }`；bridge 状态变化时调用对应回调刷新窗口控件。窗口打开时 `setMainModePaused(true)` 暂停主页面模式/背景 tick（GPU 让给预览舞台），关闭恢复。
 - 时间轴：宿主 `position` 事件只在事件/心跳时发；iframe 用 `getLocalTimeMs()` 做本地外推，加上用户 `folia-timeOffset`（localStorage 存的歌词矫正秒数）得到 `effectiveLyricTimeMs()`——只影响歌词显示，绝不改真实播放进度。
-- 设置存储（localStorage）：`folia-animMode`（模式 id，旧 id 自动经 `FoliaRegistry.resolveId` 映射）、`folia-intensity`（calm/normal/chaotic）、`folia-backgroundMode`（7 种背景）、`folia-randomModePerSong`（每歌随机开关）、`folia-randomPool`（随机池模式 id 数组，空 = 全部）、`folia-tuning-<modeId>`（20 种模式样式参数 JSON，schema 与归一化在 `runtime/tunings.js`）、`folia-bgtuning-<bgId>`（背景参数 JSON：common 的 opacity/暗角 + latent/monet/nomand 全套）、`folia-appearance`（字体 tab + 字幕 tab：fontScale/fontWeight/visualizerOpacity/subtitle{enabled,opacity,background,upcomingBlur,fontScale}）、`folia-timeOffset`、`folia-lyricFilterEnabled/folia-lyricFilterRegex`、`folia-coverBlur`、`folia-urlBackgrounds`（url 背景列表 JSON）、`folia-transparentOpacity`（透明背景滑块覆盖值 0~100）、`folia-transparentFrost`（毛玻璃三段持久选择 off/foreground/always，null=跟随宿主）、`folia-wallpaperSupportEnabled`（动态壁纸支持开关，默认 true；同时镜像写宿主窗口 localStorage 供壁纸窗口读取）。滑块与三段均为歌词页专属偏好：进入歌词页自动应用（接管宿主），退出歌词页由宿主回写快照还原，不写主程序持久设置；壁纸窗口内一律跳过窗口材质接管、设置回写与歌词网络请求。
+- 设置存储（localStorage）：`folia-animMode`（模式 id，旧 id 自动经 `FoliaRegistry.resolveId` 映射）、`folia-intensity`（calm/normal/chaotic）、`folia-backgroundMode`（7 种背景）、`folia-randomModePerSong`（每歌随机开关）、`folia-randomPool`（随机池模式 id 数组，空 = 全部）、`folia-tuning-<modeId>`（21 种模式样式参数 JSON，schema 与归一化在 `runtime/tunings.js`）、`folia-bgtuning-<bgId>`（背景参数 JSON：common 的 opacity/暗角 + latent/monet/nomand 全套）、`folia-appearance`（字体 tab + 字幕 tab：fontScale/fontWeight/visualizerOpacity/subtitle{enabled,opacity,background,upcomingBlur,fontScale}）、`folia-timeOffset`、`folia-lyricFilterEnabled/folia-lyricFilterRegex`、`folia-coverBlur`、`folia-urlBackgrounds`（url 背景列表 JSON）、`folia-transparentOpacity`（透明背景滑块覆盖值 0~100）、`folia-transparentFrost`（毛玻璃三段持久选择 off/foreground/always，null=跟随宿主）、`folia-wallpaperSupportEnabled`（动态壁纸支持开关，默认 true；同时镜像写宿主窗口 localStorage 供壁纸窗口读取）。滑块与三段均为歌词页专属偏好：进入歌词页自动应用（接管宿主），退出歌词页由宿主回写快照还原，不写主程序持久设置；壁纸窗口内一律跳过窗口材质接管、设置回写与歌词网络请求。
 
 壁纸窗口队列来源（照片墙等依赖 `queue` 的模式）：壁纸窗口不水合 `playlist` store，本地队列可能只有当前一首，因此 `index.js` 在壁纸模式用 `wallpaperQueue` 覆盖 `getQueueState()`——主窗口常驻经 `BroadcastChannel('folia-style-wallpaper-queue')` 监听激活队列签名广播归一化歌曲列表并应答 `request-queue`，壁纸窗口同时用只读 `window.electron.storage.getPlaybackSnapshot()`（激活队列原生全量水合，缺漏再调 `getPlaybackQueue`）做首次/兜底读取，队列更新后重推 `echo-folia:snapshot`。
 
@@ -161,6 +161,13 @@ iframe → 宿主（`bridge.html` 内 `parent.postMessage`）：
 - 背景切换幂等（同 id 重复调用返回现有实例）；config 由 `buildBackgroundConfig(mode)` 组装（common 的 `useCoverColorBg` 跟随 `folia-coverBlur`，opacity/暗角来自 `folia-bgtuning-common`；latent/monet/nomand 整包来自 tuning；transparent/url 维持原专用通道）。背景参数变更经 `applyBgTuning` 销毁重建实例。
 
 新增模式的路径：按 `TRANSPILE_GUIDE.md` 写 `modes/xxx.js`（工厂 `window.FoliaModeXxx.create(tuning)`，tuning 接线见模式接口一节）→ `runtime/registry.js` 注册（大体量模式用模块数组）→ `runtime/tunings.js` 加 schema（无可调参数则不加，窗口显示"这个样式没有参数"）。样式架与设置列由 schema 驱动，无需改窗口代码。vendor 依赖（pixi/three/pretext）由注册表在加载模式前自动懒加载。
+
+### 波纹（ripple）与 WebGPU 冻结约定
+
+- `ripple`（order 145，`modes/ripple.js` + `modes/ripple/`）移植 QQ 音乐「动感波纹」WebGPU/WGSL 皮肤：自带不透明波纹底图（覆盖 `#folia-bg-host`），字体族/字重取 `foliaGetLyricFontFamily()` / `foliaGetLyricFontWeight(900)`（不打包源 TTF），音频频谱取主程序 `ctx.audio.spectrum`，配色默认 `palette:'theme'` 从 `theme.accentColor` 派生（低饱和回退星黛紫，另含原版 5 套预设）。
+- WGSL 与材质由 `dev/build-ripple-shaders.mjs` 从源 `index.html` 脚本提取生成 `modes/ripple/ripple-shaders.js`（产物入库、带源 SHA-256 校验与 vm 逐字符自校验，勿手改）；无第三方 vendor。
+- `index.js` 频谱 payload 除 `bins/rms/peak/state/timePos` 外透传 `minFrequency/maxFrequency/timestamp`；主窗口与壁纸窗口统一在 `isPlaying` / `seekTimestamp` 变化时立即推 `snapshot/position`（不等 5 秒心跳）。`bridge.html` 缓存 `spectrumFeed` 并在所有 `frameState`（含 `emptyFrameState`、`frameListeners`、场景 `sceneBuildFrameState`）透传 `audioSpectrum`（复用对象，模式须 tick 内现读；`previewData` 时为 `null`）、`playbackTime`（未加歌词矫正的真实播放秒数）、`seekSeq`、`isPreview`。
+- 通用 GPU 模式钩子：根节点 `data-gpu-state` 取 `initializing/ready/unsupported/lost`；实例可选实现 `hasRenderedFrame()` 与 `renderForFreeze()`（在冻结同一同步栈内以 `dt=0` 提交 swapchain 帧）。`window/frozen-picture.js` 的 `stageHasContent` 识别这些状态与 `hasRenderedFrame`，冻结前优先调 `renderForFreeze()`（未实现则 `wall` 沿用 `tick(dt:0)`），使 WebGPU 交换纹理在呈现清空前被立即 `drawImage` 复制。
 
 ## 样式设置二级窗口（`folia/window/`）
 

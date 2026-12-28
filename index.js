@@ -1146,6 +1146,22 @@ function createPlayerFrame(ctx, closeOverlay, bridgeOptions) {
       onMounted(() => {
         document.body.classList.add('folia-overlay-open')
         window.addEventListener('message', handleMessage)
+        // 主窗口与壁纸窗口都在播放/暂停与跳转时立即同步给 iframe（心跳 5 秒才补一次，不能等心跳）
+        stopPlayStateWatch = ctx.vue.watch(
+          () => Boolean(ctx.stores.player.isPlaying),
+          () => {
+            if (!ready || disposed) return
+            pushSnapshot()
+            pushPosition('play_state')
+          },
+        )
+        stopSeekWatch = ctx.vue.watch(
+          () => Number(ctx.stores.player.seekTimestamp || 0),
+          (next, prev) => {
+            if (next === prev || !ready || disposed) return
+            pushPosition('seek')
+          },
+        )
         if (!isWallpaperWindow) {
           window.addEventListener('keydown', handleKeydown, true)
           initWindowBackgroundWatch()
@@ -1160,22 +1176,6 @@ function createPlayerFrame(ctx, closeOverlay, bridgeOptions) {
               },
             )
           }
-          // 镜像播放/暂停与跳转立即同步给 iframe（心跳 5 秒才补一次，不能等心跳）
-          stopPlayStateWatch = ctx.vue.watch(
-            () => Boolean(ctx.stores.player.isPlaying),
-            () => {
-              if (!ready || disposed) return
-              pushSnapshot()
-              pushPosition('play_state')
-            },
-          )
-          stopSeekWatch = ctx.vue.watch(
-            () => Number(ctx.stores.player.seekTimestamp || 0),
-            (next, prev) => {
-              if (next === prev || !ready || disposed) return
-              pushPosition('seek')
-            },
-          )
           if (bridgeOptions?.wallpaperQueue) {
             stopWallpaperQueueWatch = ctx.vue.watch(
               () => bridgeOptions.wallpaperQueue.value,
@@ -1208,6 +1208,9 @@ function createPlayerFrame(ctx, closeOverlay, bridgeOptions) {
                 peak: Number(frame?.peak || 0),
                 state: frame?.state || 'idle',
                 timePos: frame?.timePos,
+                minFrequency: Number(frame?.minFrequency) || 20,
+                maxFrequency: Number(frame?.maxFrequency) || 20000,
+                timestamp: Number(frame?.timestamp) || 0,
               }
               postToFrame({
                 type: 'echo-folia:spectrum',

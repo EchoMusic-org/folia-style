@@ -11,7 +11,7 @@
 <div id="app">
   <!-- 新背景系统宿主：6 种背景自持 DOM 挂载点（z-index 低于歌词模式层） -->
   <div id="folia-bg-host" style="position:absolute;inset:0;overflow:hidden;z-index:1;"></div>
-  <!-- 新歌词模式宿主：20 种模式自持 DOM 挂载点 -->
+  <!-- 新歌词模式宿主：21 种模式自持 DOM 挂载点 -->
   <div id="folia-mode-host" style="position:absolute;inset:0;overflow:hidden;z-index:5;"></div>
   <!-- 场景根：z-index 8 落在歌词模式层(5)与底部控制条(10)之间；显隐由 body.folia-scene-on 控制（base.css） -->
   <div id="folia-scene-root" style="position:absolute;inset:0;overflow:hidden;z-index:8;touch-action:none"></div>
@@ -275,6 +275,10 @@ var mainModePaused=false;           // 样式设置窗口打开时暂停主页�
 var sceneHost=null;                 // 场景宿主（第三类：与歌词模式/背景并列；启动段创建）
 var sceneActive=false;              // 场景 running 中：主模式/背景让位，表面用 previewCreate 第二实例
 var frameListeners=[];              // 实时帧订阅（样式设置窗口的实时预览源）
+// 原始频谱快照供波纹等需要完整 bins 的模式在 tick 内现读（对象模块级复用，模式不得跨帧持有引用）
+var spectrumFeed={bins:null,state:'idle',timePos:null,minFrequency:20,maxFrequency:20000,timestamp:0,receivedAt:0,seq:0};
+var spectrumFrameView={bins:null,state:'idle',timePos:null,minFrequency:20,maxFrequency:20000,timestamp:0,receivedAt:0,seq:0};
+var bridgeSeekSeq=0;                // position 跳变/seek/track_change 序号，模式据此复位节拍游标
 // 原生触控板原始触点只在照片墙为当前主模式且主页面未暂停时需要：宿主据此按需订阅设备，
 // 其他模式不读触控板；帧经 echo-folia:touchpad 消息转发给当前模式消费
 var touchpadRequested=false;
@@ -910,7 +914,7 @@ function onSongMaybeChanged(){
 var lyricsLayer=document.getElementById('lyrics-layer');
 var subtitleBar=document.getElementById('subtitle-bar');
 // 旧歌词行渲染体系（currentLineEl/进出退场调度/initFume/renderLyricLine/createNewLine/
-// updateWordStates/modeMap 分发）已整体移除，歌词渲染由 20 种新模式在 folia-mode-host 内自持完成。
+// updateWordStates/modeMap 分发）已整体移除，歌词渲染由 21 种新模式在 folia-mode-host 内自持完成。
 
 // ===== 队列 =====
 var queueList=document.getElementById('queue-list');
@@ -1170,12 +1174,14 @@ window.addEventListener('message',function(ev){
       break;
     case'echo-folia:position':
       var wasPlayingBeforePosition=S.isPlaying;
+      var prevLocalMs=getLocalTimeMs();
       S.currentTimeMs=d.payload.position_ms||0;
       S.durationMs=d.payload.duration_ms||0;
       S.isPlaying=d.payload.is_playing;
       if(Boolean(wasPlayingBeforePosition)!==Boolean(S.isPlaying))notifyPlaybackState();
       lastPositionMs=S.currentTimeMs;lastPositionAtMs=Date.now();
       extrapolateSpeed=d.payload.is_playing?1:0;
+      if(d.payload.cause==='seek'||d.payload.cause==='track_change'||Math.abs(S.currentTimeMs-prevLocalMs)>400)bridgeSeekSeq++;
       updatePlayButton();updateProgress();updateCapsuleState();
       // 行切换/逐字状态由主循环 tick 统一驱动（使用矫正后的歌词时间，模式自行处理暂停态）
       break;
@@ -1198,6 +1204,14 @@ window.addEventListener('message',function(ev){
       if(window.FoliaBeatFx){
         window.FoliaBeatFx.feedFrame({bins:d.payload.bins||[],rms:S.rms,peak:S.peak,state:d.payload.state||'idle',timePos:d.payload.timePos});
       }
+      spectrumFeed.bins=d.payload.bins||[];
+      spectrumFeed.state=d.payload.state||'idle';
+      spectrumFeed.timePos=Number.isFinite(d.payload.timePos)?d.payload.timePos:null;
+      spectrumFeed.minFrequency=Number(d.payload.minFrequency)||20;
+      spectrumFeed.maxFrequency=Number(d.payload.maxFrequency)||20000;
+      spectrumFeed.timestamp=Number(d.payload.timestamp)||0;
+      spectrumFeed.receivedAt=performance.now();
+      spectrumFeed.seq++;
       break;
     case'echo-folia:appearance':
       var appearancePayload=d.payload||{};
@@ -1654,6 +1668,19 @@ function buildAudioBands(){
   sharedAudioBands.treble=t;
   return sharedAudioBands;
 }
+// 预览示例歌词时不喂真实频谱（置 null 让模式用模拟律动）；正常态复用模块级视图对象
+function buildModeSpectrumState(){
+  if(previewData||!spectrumFeed.bins||!spectrumFeed.bins.length)return null;
+  spectrumFrameView.bins=spectrumFeed.bins;
+  spectrumFrameView.state=spectrumFeed.state;
+  spectrumFrameView.timePos=spectrumFeed.timePos;
+  spectrumFrameView.minFrequency=spectrumFeed.minFrequency;
+  spectrumFrameView.maxFrequency=spectrumFeed.maxFrequency;
+  spectrumFrameView.timestamp=spectrumFeed.timestamp;
+  spectrumFrameView.receivedAt=spectrumFeed.receivedAt;
+  spectrumFrameView.seq=spectrumFeed.seq;
+  return spectrumFrameView;
+}
 var timeCurrentEl=document.getElementById('time-current');
 // DOM 差分游标：同一秒内不重写时间文本，进度变化不足阈值不重写宽度（写入本身带 0.1s transition）
 var lastShownSecond=-1;
@@ -1729,7 +1756,9 @@ function tick(now){
         audioPower:effectivePower,audioBands:effectiveBands,
         isPlaying:effectivePlaying,showText:true,
         songTitle:effectiveTitle,songArtist:effectiveArtist,songAlbum:effectiveAlbum,coverUrl:S.coverUrl,songId:previewData?'':(S.songId||''),
-        queue:previewData?previewData.queue:S.queue,queueIndex:previewData?0:S.queueIndex
+        queue:previewData?previewData.queue:S.queue,queueIndex:previewData?0:S.queueIndex,
+        audioSpectrum:buildModeSpectrumState(),playbackTime:previewData?previewFrame.time:getLocalTimeMs()/1000,
+        seekSeq:bridgeSeekSeq,isPreview:Boolean(previewData)
       };
       for(var li=0;li<frameListeners.length;li++){
         try{frameListeners[li](frameState)}catch(e){}
@@ -1746,7 +1775,9 @@ function tick(now){
           audioPower:effectivePower,audioBands:effectiveBands,
           isPlaying:effectivePlaying,showText:true,
           songTitle:effectiveTitle,songArtist:effectiveArtist,songAlbum:effectiveAlbum,coverUrl:S.coverUrl,songId:previewData?'':(S.songId||''),
-          queue:previewData?previewData.queue:S.queue,queueIndex:previewData?0:S.queueIndex
+          queue:previewData?previewData.queue:S.queue,queueIndex:previewData?0:S.queueIndex,
+          audioSpectrum:buildModeSpectrumState(),playbackTime:previewData?previewFrame.time:getLocalTimeMs()/1000,
+          seekSeq:bridgeSeekSeq,isPreview:Boolean(previewData)
         };
       }
       try{activeMode.tick(frameState)}catch(e){console.error('[Folia] 模式 tick 异常',e)}
@@ -1762,7 +1793,9 @@ function tick(now){
         audioPower:effectivePower,audioBands:effectiveBands,
         isPlaying:effectivePlaying,showText:true,
         songTitle:effectiveTitle,songArtist:effectiveArtist,songAlbum:effectiveAlbum,coverUrl:S.coverUrl,songId:previewData?'':(S.songId||''),
-        queue:previewData?previewData.queue:S.queue,queueIndex:previewData?0:S.queueIndex
+        queue:previewData?previewData.queue:S.queue,queueIndex:previewData?0:S.queueIndex,
+        audioSpectrum:buildModeSpectrumState(),playbackTime:previewData?previewFrame.time:getLocalTimeMs()/1000,
+        seekSeq:bridgeSeekSeq,isPreview:Boolean(previewData)
       };
       try{activeMode.tick(emptyFrameState)}catch(e){console.error('[Folia] 模式 tick 异常',e)}
     }
@@ -1956,7 +1989,8 @@ function sceneBuildFrameState(dt){
       audioPower:previewFrame.audio.power,audioBands:previewFrame.audio.bands,
       isPlaying:true,showText:true,
       songTitle:previewData.title,songArtist:previewData.artist,songAlbum:null,coverUrl:S.coverUrl,songId:'',
-      queue:previewData.queue||[],queueIndex:0
+      queue:previewData.queue||[],queueIndex:0,
+      audioSpectrum:null,playbackTime:previewFrame.time,seekSeq:bridgeSeekSeq,isPreview:true
     }
   }
   return{
@@ -1966,7 +2000,8 @@ function sceneBuildFrameState(dt){
     audioPower:S.rms,audioBands:buildAudioBands(),
     isPlaying:S.isPlaying,showText:true,
     songTitle:S.songTitle,songArtist:S.songArtist,songAlbum:S.songAlbum,coverUrl:S.coverUrl,songId:S.songId||'',
-    queue:S.queue,queueIndex:S.queueIndex
+    queue:S.queue,queueIndex:S.queueIndex,
+    audioSpectrum:buildModeSpectrumState(),playbackTime:getLocalTimeMs()/1000,seekSeq:bridgeSeekSeq,isPreview:false
   }
 }
 // 减少动态效果：显式开关优先；auto 时取动画强度 calm（语义相近）

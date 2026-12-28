@@ -1,7 +1,7 @@
 // 样式参数（tuning）数据层：schema 定义 + 读写 + 归一化 + 持久化。
 // schema 移植自 folia-major 各样式 tuning.ts / *SettingsPanel.tsx（键、默认值、范围、中文 label），
 // 仅收录插件实际消费的键（未消费的键开了无效，不列入；差异见各模式注释与插件 CLAUDE.md）。
-// 20 种模式 + 7 种背景。
+// 21 种模式 + 7 种背景。
 // 存储键：模式 folia-tuning-<modeId>、背景 folia-bgtuning-<bgId>、外观 folia-appearance、随机池 folia-randomPool。
 // 模式 create(tuning) / 背景 create(config) 经 resolveModeTuning / resolveBgTuning 得到完整归一化对象。
 (function () {
@@ -550,6 +550,30 @@
           { key: 'driftSpeed', label: '漂移速度', type: 'slider', min: 0, max: 3, step: 0.1, unit: 'x', default: 1 },
           { key: 'cardScale', label: '卡片大小', type: 'slider', min: 0.7, max: 1.4, step: 0.05, unit: 'x', default: 1 },
           { key: 'hoverLift', label: '悬停抬升', type: 'slider', min: 0, max: 24, step: 2, unit: 'px', default: 12 }
+        ]}
+      ]
+    },
+    // ripple（波纹）：QQ 音乐动感波纹 WebGPU 复刻，字体/频谱/歌词/主题色均取宿主数据
+    ripple: {
+      label: '波纹',
+      groups: [
+        { title: '律动', keys: [
+          { key: 'audioDrive', label: '实时音频律动', type: 'switch', default: true, hint: '开启时使用主程序音频频谱驱动波纹；无频谱、样式预览或频谱中断时自动回退模拟律动，暂停时立即冻结。' },
+          { key: 'beatSensitivity', label: '律动灵敏度', type: 'slider', min: 0.5, max: 2, step: 0.05, unit: 'x', default: 1, visibleWhen: { key: 'audioDrive', eq: true } },
+          { key: 'waveStrength', label: '波纹强度', type: 'slider', min: 0.3, max: 1.8, step: 0.05, unit: 'x', default: 1 }
+        ]},
+        { title: '配色与文字', keys: [
+          { key: 'palette', label: '波纹配色', type: 'picture', columns: 3, below: true, options: [
+            { value: 'theme', label: '跟随封面' }, { value: 'purple', label: '星黛紫' },
+            { value: 'blue', label: '冰川蓝' }, { value: 'orange', label: '落日橙' },
+            { value: 'green', label: '翡翠绿' }, { value: 'pink', label: '玫瑰粉' }
+          ], default: 'theme' },
+          { key: 'showBgKeyword', label: '背景大字', type: 'switch', default: true }
+        ]},
+        { title: '渲染', keys: [
+          { key: 'quality', label: '渲染精度', type: 'segmented', options: [
+            { value: 'smooth', label: '省电 1x' }, { value: 'auto', label: '均衡 1.5x' }, { value: 'high', label: '高清 2x' }
+          ], default: 'auto' }
         ]}
       ]
     },

@@ -1,5 +1,5 @@
 // 模式注册表：替代 bridge.html 中硬编码的 modeMap，对齐 folia-major 的 visualizer registry。
-// 20 种歌词动画模式；旧 localStorage id 自动映射到新 id。
+// 21 种歌词动画模式；旧 localStorage id 自动映射到新 id。
 // 每个模式暴露统一生命周期：
 //   create(tuning) → { id, mount, setTheme, setLines, tick, destroy, [setFontScale], [setTuning] }
 // create(tuning)：tuning 为归一化后的样式参数对象（undefined 时模式用内置默认），由设置窗口调参传入。
@@ -23,7 +23,7 @@
     twgl: { file: 'vendor/twgl-full.min.js', globalCheck: function () { return window.twgl } }
   }
 
-  // 20 种模式定义（19 种沿用原版 BUILTIN_VISUALIZER_MODES 的 order，另加照片墙）
+  // 21 种模式定义（19 种沿用原版 BUILTIN_VISUALIZER_MODES 的 order，另加照片墙与波纹）
   // file 可为单个路径或路径数组（大体量模式按模块拆分，按数组顺序加载）
   // 调谐（tune）为 Pixi 模式（移植自 folia-major tune/，order 5 排在最前）：网格着色器 + 位图歌词精灵 + 像素小角色
   var MODES = [
@@ -242,7 +242,15 @@
       'modes/wall/wall-lyrics.js',
       'modes/wall/wall-scene.js',
       'modes/wall.js'
-    ], globalName: 'FoliaModeWall', vendor: [], order: 140, majorId: 'wall' }
+    ], globalName: 'FoliaModeWall', vendor: [], order: 140, majorId: 'wall' },
+    // 波纹：WebGPU 双圆心波纹 + 原版文字 in/loop/out 材质；按依赖序加载
+    { id: 'ripple', legacyIds: [], label: '波纹', file: [
+      'modes/ripple/ripple-shaders.js',
+      'modes/ripple/ripple-wave.js',
+      'modes/ripple/ripple-texture.js',
+      'modes/ripple/ripple-gpu.js',
+      'modes/ripple.js'
+    ], globalName: 'FoliaModeRipple', vendor: [], order: 145, majorId: 'ripple' }
   ]
 
   var loadedScripts = {}      // file → Promise

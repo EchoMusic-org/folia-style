@@ -113,9 +113,12 @@
     }
   }
 
-  function stageHasContent(stage) {
-    // 异步照片墙的初始化文字不是最终画面，超时按空舞台重试，不能缓存加载提示
-    if (stage.querySelector('.fw-root[data-gpu-state="initializing"]')) return false
+  function stageHasContent(stage, instance) {
+    // 异步 GPU 模式的初始化文字不是最终画面，超时按空舞台重试，不能缓存加载提示
+    if (stage.querySelector('[data-gpu-state="initializing"]')) return false
+    if (stage.querySelector('[data-gpu-state="unsupported"],[data-gpu-state="lost"]')) return false
+    // WebGPU 交换纹理呈现后跨任务读取可能全透明：模式自报已提交帧即视为已出内容
+    if (instance && typeof instance.hasRenderedFrame === 'function' && instance.hasRenderedFrame()) return true
     var canvases = stage.querySelectorAll('canvas')
     for (var i = 0; i < canvases.length; i += 1) {
       if (!canvasIsBlank(canvases[i])) return true
@@ -147,7 +150,7 @@
    * 观察舞台直到"画了东西且静止"。done(status)：'shown'（画好且静止）| 'empty'（超时没画）。
    * rAF 从 setTimeout 里请求，保证跑在样式自己的 rAF 回调之后。
    */
-  function watchStage(stage, done) {
+  function watchStage(stage, done, instance) {
     var startAt = performance.now()
     var quietSince = -1
     var settled = false
@@ -158,7 +161,7 @@
       }
       var now = performance.now()
       var elapsed = now - startAt
-      var has = stageHasContent(stage)
+      var has = stageHasContent(stage, instance)
       // 场景充分加载：至少渲染 SCENE_READY_MS 后才进入静止判定（等 three/pixi 场景
       // 资源、着色器编译与行进场动画就绪），超时兜底同样让路到加载期之后
       if (has && !settled && elapsed > SCENE_READY_MS && !hasRunningFiniteAnimations(stage)) {
@@ -424,7 +427,8 @@
         if (status === 'shown') {
           try {
             // WebGPU 的交换纹理呈现后会清空；冻结前同步提交一帧，并在同一回调里立即复制位图
-            if (task.modeId === 'wall' && instance) instance.tick(Object.assign({}, frame, { dt: 0 }))
+            if (instance && typeof instance.renderForFreeze === 'function') instance.renderForFreeze()
+            else if (task.modeId === 'wall' && instance) instance.tick(Object.assign({}, frame, { dt: 0 }))
             node = freezeStage(stage)
           } catch (e) { node = null }
         }
@@ -435,7 +439,7 @@
         stage.remove()
         lastMadeAt[task.key] = performance.now()
         finish(task, node, status)
-      })
+      }, instance)
     }).catch(function () {
       if (!disposed) {
         disposed = true
