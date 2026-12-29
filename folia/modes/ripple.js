@@ -6,6 +6,8 @@
   'use strict'
 
   var STYLE_ID = 'folia-ripple-style'
+  var SPEC_FRESH_MS = 350   // 频谱帧新鲜度：超过则本帧不喂节拍检测器
+  var SPEC_LOST_MS = 1500   // 持续拿不到可用频谱超过该时长，才认定无频谱并回退模拟律动
   var DEFAULT_TUNING = {
     audioDrive: true,
     beatSensitivity: 1,
@@ -134,6 +136,7 @@
     var lastTrackKey = null
     var lastSeekSeq
     var lastPlaybackMs = null
+    var lastSpecUsableAt = null  // 最近一次拿到可用频谱帧的时刻（performance.now 毫秒）
 
     var lastRenderedTextMs = null
     var lastRenderedW = 0
@@ -281,22 +284,29 @@
       var textPlayMs = (Number(fs.currentTime) || 0) * 1000
       var playbackMs = Number.isFinite(fs.playbackTime) ? fs.playbackTime * 1000 : textPlayMs
 
-      // 切歌 / seek / 大跳检测：游标直接二分定位到新位置，不补播跳过的历史事件
+      // 切歌 / seek / 大跳检测：游标直接二分定位到新位置，不补播跳过的历史事件。
+      // 分两档：seeked 只重定位模拟游标；hardSeek 才复位实时节拍检测器。
+      // 宿主每 5 秒的位置心跳会把本地外推时间重新对时，实测单次可回跳三百多毫秒，
+      // 这种抖动不是 seek，若照样复位检测器，每次都会丢掉之后约半秒的鼓点。
+      // 真正的 seek / 切歌由 bridge 的 seekSeq 与曲目键给出，时间差只作大跳兜底。
       var trackKey = (fs.songId !== undefined && fs.songId !== null && fs.songId !== '')
         ? 'song:' + String(fs.songId)
         : 'lyric:' + lines.length + ':' + (lineWindows.length ? (lineWindows[0].line.fullText || '') + '@' + lineWindows[0].startMs : '')
       var seeked = false
-      if (lastSeekSeq !== undefined && fs.seekSeq !== undefined && fs.seekSeq !== lastSeekSeq) seeked = true
-      if (lastTrackKey !== null && trackKey !== lastTrackKey) seeked = true
+      var hardSeek = false
+      if (lastSeekSeq !== undefined && fs.seekSeq !== undefined && fs.seekSeq !== lastSeekSeq) hardSeek = true
+      if (lastTrackKey !== null && trackKey !== lastTrackKey) hardSeek = true
       if (lastPlaybackMs !== null && !isPreviewFrame) {
         var deltaMs = playbackMs - lastPlaybackMs
         if (deltaMs < -50 || deltaMs > Math.max(350, rawDt * 1000 + 250)) seeked = true
+        if (deltaMs < -450 || deltaMs > Math.max(900, rawDt * 1000 + 800)) hardSeek = true
       }
+      if (hardSeek) seeked = true
       lastTrackKey = trackKey
       lastSeekSeq = fs.seekSeq
       lastPlaybackMs = playbackMs
       if (seeked) {
-        detector.reset()
+        if (hardSeek) detector.reset()
         simClockReady = false
         simClockMs = playbackMs
         wave.seekTo(simClockMs)
@@ -304,12 +314,16 @@
 
       var waveDtSec = rawDt
       var pausedForWave = fs.isPlaying === false || (!isPreviewFrame && spec && spec.state === 'paused')
+      if (lastSpecUsableAt === null) lastSpecUsableAt = nowPerf
       if (pausedForWave) {
-        // 暂停立即冻结波纹时钟与所有节拍（含模拟兜底），不积压事件
+        // 暂停立即冻结波纹时钟与所有节拍（含模拟兜底），不积压事件；
+        // wave.update 在 dt=0 时沿用上一帧的模式与曲线，这里传入的 mode 不起作用
         waveDtSec = 0
         detector.reset()
         simClockReady = false
         simActivePrev = false
+        // 暂停期间不计入频谱丢失时长，恢复播放后重新给宽限
+        lastSpecUsableAt = nowPerf
         wave.update({
           mode: 'live',
           playMs: playbackMs,
@@ -323,11 +337,19 @@
       } else {
         var specUsable = Boolean(
           spec && spec.bins && spec.bins.length > 0 && spec.state === 'playing' &&
-          nowPerf - (Number(spec.receivedAt) || 0) <= 350
+          nowPerf - (Number(spec.receivedAt) || 0) <= SPEC_FRESH_MS
         )
-        var useLive = Boolean(TUNING.audioDrive && !isPreviewFrame && specUsable)
+        if (specUsable) lastSpecUsableAt = nowPerf
+        // 实时律动开启时只要频谱没有持续丢失就一直留在 live：
+        // 宿主频谱帧偶发几百毫秒卡顿（实测到过 450ms 间隔），若此时切到模拟律动，
+        // 静止的画面会突然自己动起来又停下。短暂无帧只是不喂检测器，画面保持静止。
+        var useLive = Boolean(
+          TUNING.audioDrive && !isPreviewFrame &&
+          (specUsable || nowPerf - lastSpecUsableAt <= SPEC_LOST_MS)
+        )
         if (useLive) {
-          var ev = detector.feed(spec, playbackMs, TUNING.beatSensitivity)
+          // 实时律动：画面没有任何自发运动，只有检测到节拍时触发一次脉冲
+          var ev = specUsable ? detector.feed(spec, playbackMs, TUNING.beatSensitivity) : null
           if (ev) wave.triggerLiveEvent(ev)
           wave.update({
             mode: 'live',
@@ -571,6 +593,7 @@
         detector.reset()
         simClockReady = false
         simActivePrev = false
+        lastSpecUsableAt = null
       }
       if (TUNING.quality !== prev.quality) resizeDirty = true
       dirty = true

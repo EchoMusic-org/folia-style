@@ -558,7 +558,7 @@
       label: '波纹',
       groups: [
         { title: '律动', keys: [
-          { key: 'audioDrive', label: '实时音频律动', type: 'switch', default: true, hint: '开启时使用主程序音频频谱驱动波纹；无频谱、样式预览或频谱中断时自动回退模拟律动，暂停时立即冻结。' },
+          { key: 'audioDrive', label: '实时音频律动', type: 'switch', default: true, hint: '开启后波纹平时保持静止，只在主程序音频出现鼓点时触发一次脉冲；持续拿不到频谱或样式预览时回退模拟律动，暂停时立即冻结。' },
           { key: 'beatSensitivity', label: '律动灵敏度', type: 'slider', min: 0.5, max: 2, step: 0.05, unit: 'x', default: 1, visibleWhen: { key: 'audioDrive', eq: true } },
           { key: 'waveStrength', label: '波纹强度', type: 'slider', min: 0.3, max: 1.8, step: 0.05, unit: 'x', default: 1 }
         ]},

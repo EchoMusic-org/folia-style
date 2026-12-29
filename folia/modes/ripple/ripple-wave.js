@@ -223,21 +223,103 @@
   }
 
   // ==========================================================================
-  // 2. 实时音频节拍检测器（宿主对数频谱 bins → 低频脉冲事件）
+  // 2. 实时音频节拍检测器（宿主对数频谱 bins → 底鼓/军鼓双频段脉冲事件）
   // ==========================================================================
   var BEAT_DEFAULT_FMIN = 20
   var BEAT_DEFAULT_FMAX = 20000
-  var BEAT_BASS_LO = 94
-  var BEAT_BASS_HI = 1500
+  var BEAT_KICK_LO = 45
+  var BEAT_KICK_HI = 170
+  var BEAT_SNARE_LO = 170
+  var BEAT_SNARE_HI = 1300
   var BEAT_HI_LO = 3750
   var BEAT_HI_HI = 11250
-  var BEAT_SAMPLES = 32
+  var BEAT_HISTORY_FRAMES = 43       // 自适应参考窗口：约 2 秒历史（按宿主 24fps 频谱）
+  var BEAT_MIN_HISTORY = 7           // 最少历史帧数，冷启动约 0.3 秒内只播种不触发
+  var BEAT_KICK_GAP_MS = 190         // 底鼓最小触发间隔
+  var BEAT_SNARE_GAP_MS = 170        // 军鼓/中高频最小触发间隔
+  var BEAT_MIN_GAP_MS = 100          // 全局最小事件间隔，避免同一瞬态同时重置两个槽位
+  var BEAT_KICK_K = 1.5
+  var BEAT_KICK_FLOOR = 0.007        // 底鼓正通量噪声门（宿主 0..1 频谱幅值量纲）
+  var BEAT_SNARE_K = 1.5
+  var BEAT_SNARE_FLOOR = 0.007       // 中高频正通量噪声门
+  var BEAT_SEEK_GAP_MS = 500         // 频谱帧到达断层阈值：超过则重播种历史，防模拟兜底切回 live 误触发
+  var BEAT_BACK_SEEK_MS = 450        // 播放时间倒退兜底阈值：须大于宿主位置心跳重新对时的回跳幅度（实测可达三百多毫秒）
+
+  // 按对数 bin 与 [lo, hi] Hz 的线性频率重叠宽度构建归一化权重。
+  // 原版频段取的是等宽线性 FFT bin 的平均；宿主 bins 为对数分布，
+  // 若取线性频率点映射回对数索引，高端步长会小于 bin 间距而大量重复同一 bin。
+  function buildBandWeights(n, fMin, fMax, lo, hi) {
+    var weights = new Array(n)
+    var ratio = Math.pow(fMax / fMin, 1 / n)
+    var total = 0
+    for (var i = 0; i < n; i++) {
+      var bLo = fMin * Math.pow(ratio, i)
+      var bHi = bLo * ratio
+      var overlap = Math.min(bHi, hi) - Math.max(bLo, lo)
+      var w = overlap > 0 ? overlap : 0
+      weights[i] = w
+      total += w
+    }
+    if (total > 0) {
+      for (var j = 0; j < n; j++) weights[j] = weights[j] / total
+    }
+    return weights
+  }
+
+  function weightedBandMean(bins, weights) {
+    var sum = 0
+    for (var i = 0; i < bins.length; i++) {
+      var v = Number(bins[i])
+      if (Number.isFinite(v)) sum += v * weights[i]
+    }
+    return sum
+  }
+
+  function fluxThreshold(hist, kBase, floorBase, sensScale) {
+    var end = hist.length - 1
+    var start = Math.max(0, end - BEAT_HISTORY_FRAMES)
+    var count = end - start
+    if (count < BEAT_MIN_HISTORY - 1) return Infinity
+    var sum = 0
+    for (var i = start; i < end; i++) sum += hist[i]
+    var mean = sum / count
+    var varSum = 0
+    for (var j = start; j < end; j++) {
+      var d = hist[j] - mean
+      varSum += d * d
+    }
+    return mean + (kBase * Math.sqrt(varSum / count) + floorBase) * sensScale
+  }
 
   function createBeatDetector() {
     var smooth = null
+    var prevKick = null
+    var prevSnare = null
+    var kickHist = []
+    var snareHist = []
+    var weightsKey = ''
+    var kickWeights = null
+    var snareWeights = null
+    var hiWeights = null
     var lastSeq = -1
     var lastTimestamp = -1
-    var lastBeatPlayMs = null
+    var lastFeedT = null   // 上一帧的播放时间（仅用于大幅倒退兜底）
+    var lastFeedAt = null  // 上一帧的到达时刻（单调时钟，冷却与断流判定都用它）
+    var lastKickAt = null
+    var lastSnareAt = null
+    var lastEventAt = null
+
+    function clearDetectionHistory() {
+      prevKick = null
+      prevSnare = null
+      kickHist = []
+      snareHist = []
+      lastFeedT = null
+      lastFeedAt = null
+      lastKickAt = null
+      lastSnareAt = null
+      lastEventAt = null
+    }
 
     function feed(spec, playbackMs, sensitivity) {
       if (!spec || !Array.isArray(spec.bins) || spec.bins.length === 0 || spec.state !== 'playing') {
@@ -261,54 +343,87 @@
       var fMax = Number.isFinite(spec.maxFrequency) && spec.maxFrequency > fMin
         ? spec.maxFrequency
         : BEAT_DEFAULT_FMAX
-      var logSpan = Math.log(fMax / fMin)
-      // 宿主 bins 按 fMin..fMax 对数分布
-      var idxOf = function (f) {
-        if (!(logSpan > 0)) return 0
-        var idx = Math.floor(n * Math.log(f / fMin) / logSpan)
-        return idx < 0 ? 0 : (idx > n - 1 ? n - 1 : idx)
+      var key = n + ':' + fMin + ':' + fMax
+      if (key !== weightsKey || !kickWeights || !snareWeights || !hiWeights) {
+        weightsKey = key
+        kickWeights = buildBandWeights(n, fMin, fMax, BEAT_KICK_LO, BEAT_KICK_HI)
+        snareWeights = buildBandWeights(n, fMin, fMax, BEAT_SNARE_LO, BEAT_SNARE_HI)
+        hiWeights = buildBandWeights(n, fMin, fMax, BEAT_HI_LO, BEAT_HI_HI)
       }
-      // 32 个等间距线性频率采样点（中点）求均值
-      var sampleBand = function (lo, hi) {
-        var sum = 0
-        for (var k = 0; k < BEAT_SAMPLES; k++) {
-          var frac = (k + 0.5) / BEAT_SAMPLES
-          var f = lo + (hi - lo) * frac
-          var v = Number(bins[idxOf(f)])
-          if (Number.isFinite(v)) sum += v
-        }
-        return sum / BEAT_SAMPLES
-      }
-      var bass = sampleBand(BEAT_BASS_LO, BEAT_BASS_HI)
-      var hi = sampleBand(BEAT_HI_LO, BEAT_HI_HI)
+      var kickLevel = weightedBandMean(bins, kickWeights)
+      var snareLevel = weightedBandMean(bins, snareWeights)
+      var hi = weightedBandMean(bins, hiWeights)
+      smooth = smooth === null ? kickLevel : smooth * 0.75 + kickLevel * 0.25
 
-      // 复位后首个有效帧只播种平滑值
-      if (smooth === null) {
-        smooth = bass
-        return null
+      // 事件时间用逐帧外推的 playbackMs：宿主 spec.timePos 跟随原生 time-update
+      // 每 250ms 才跳一次，直接用会把事件时间量化到 250ms 网格。
+      var t = Number.isFinite(playbackMs)
+        ? Math.round(playbackMs)
+        : (Number.isFinite(spec.timePos) ? Math.round(spec.timePos * 1000) : 0)
+
+      // 冷却与断流判定用频谱帧到达时刻（单调时钟），不用播放时间：播放时间每 5 秒被宿主位置心跳
+      // 重新对时一次，实测单次可回跳三百多毫秒，拿它算冷却会吞掉回跳后半秒内的鼓点，拿它判 seek 会误清历史。
+      // 独立调用未带到达时刻时退回播放时间。
+      var now = Number(spec.receivedAt)
+      if (!(Number.isFinite(now) && now > 0)) now = t
+
+      // 频谱中断后恢复（从模拟兜底切回）或播放时间大幅倒退（真实 seek 的兜底，正常由 ripple.js 调 reset）：
+      // 清空历史与基线重播种。心跳对时量级的小幅回退不清历史。
+      if ((lastFeedAt !== null && now - lastFeedAt > BEAT_SEEK_GAP_MS) ||
+          (lastFeedT !== null && t < lastFeedT - BEAT_BACK_SEEK_MS)) {
+        clearDetectionHistory()
       }
-      // 与源 index.html:830-832 一致：先更新平滑，再用更新后的 smooth 判断阈值
-      smooth = smooth * 0.75 + bass * 0.25
+      lastFeedAt = now
+      lastFeedT = t
+
+      // 正通量：dB 映射后的宿主 bins 基线较高且相对平稳，比较单帧增量比绝对能量比值更稳
+      var fluxK = prevKick === null ? 0 : Math.max(0, kickLevel - prevKick)
+      var fluxS = prevSnare === null ? 0 : Math.max(0, snareLevel - prevSnare)
+      prevKick = kickLevel
+      prevSnare = snareLevel
+      kickHist.push(fluxK)
+      if (kickHist.length > BEAT_HISTORY_FRAMES + 2) kickHist.shift()
+      snareHist.push(fluxS)
+      if (snareHist.length > BEAT_HISTORY_FRAMES + 2) snareHist.shift()
+      if (kickHist.length < BEAT_MIN_HISTORY) return null
 
       var sens = clamp(Number(sensitivity) || 1, 0.5, 2)
-      if (!(bass > smooth * (1 + 0.16 / sens) + (0.04 / sens) && bass > 0.14)) return null
+      // 灵敏度 0.5~2 映射到 1.15~0.7 的门槛缩放：低档只跟重拍，高档逐步纳入细分拍
+      var sensScale = 1.3 - 0.3 * sens
+      var thK = fluxThreshold(kickHist, BEAT_KICK_K, BEAT_KICK_FLOOR, sensScale)
+      var thS = fluxThreshold(snareHist, BEAT_SNARE_K, BEAT_SNARE_FLOOR, sensScale)
+      var okK = fluxK >= thK && (lastKickAt === null || now - lastKickAt >= BEAT_KICK_GAP_MS)
+      var okS = fluxS >= thS && (lastSnareAt === null || now - lastSnareAt >= BEAT_SNARE_GAP_MS)
+      if (!okK && !okS) return null
+      if (lastEventAt !== null && now - lastEventAt < BEAT_MIN_GAP_MS) return null
 
-      var t = Math.round(Number.isFinite(spec.timePos) ? spec.timePos * 1000 : (Number(playbackMs) || 0))
-      // 冷却：回退或 110ms 内不重复触发
-      if (lastBeatPlayMs !== null && (t < lastBeatPlayMs || t - lastBeatPlayMs <= 110)) return null
-      lastBeatPlayMs = t
-      return {
-        t: t,
-        i: Math.min(1, 0.3 + bass * 0.85),
-        s: Math.min(1, 0.2 + hi * 1.1)
+      lastEventAt = now
+      if (okK) lastKickAt = now
+      if (okS) lastSnareAt = now
+
+      // i 决定圆环亮度（amp = i*0.7+0.3）、s 决定扩散速度：底鼓偏高亮慢扩，军鼓/中高频偏中亮快扩
+      var i, s
+      if (okK && okS) {
+        var bothStrength = Math.min(1, Math.max(0, (fluxK / Math.max(1e-4, thK) - 1) * 0.6 + (fluxS / Math.max(1e-4, thS) - 1) * 0.4))
+        i = Math.min(1, 0.68 + bothStrength * 0.32)
+        s = Math.min(0.95, 0.55 + hi * 0.5)
+      } else if (okK) {
+        var kStrength = Math.max(0, Math.min(1, fluxK / Math.max(0.015, thK * 2.2) - 0.25))
+        i = Math.min(1, 0.38 + kStrength * 0.62)
+        s = Math.min(0.75, 0.28 + (fluxS / Math.max(0.01, fluxK + fluxS)) * 0.45 + hi * 0.2)
+      } else {
+        var sStrength = Math.max(0, Math.min(1, fluxS / Math.max(0.015, thS * 2.2) - 0.25))
+        i = Math.min(0.92, 0.34 + sStrength * 0.58)
+        s = Math.min(1, 0.62 + hi * 0.45 + sStrength * 0.15)
       }
+      return { t: t, i: i, s: s }
     }
 
     function reset() {
       smooth = null
+      clearDetectionHistory()
       lastSeq = -1
       lastTimestamp = -1
-      lastBeatPlayMs = null
     }
 
     function getSmooth() {
@@ -333,9 +448,37 @@
     var events = []
     var lastPlayMs = 0 // 源构造函数初值；setEvents 未传 keepPlayMs 时置 -1
     var waveClockMs = 0
-    var lastLiveBeatMs = -1e9
-    var lastLiveI = 0
-    var lastLiveS = 0
+    var lastUpdateMode = ''
+    // 最近一次非冻结帧算出的曲线输出：冻结帧（dt=0，暂停/冻结取帧）原样复用，不推进任何状态
+    var outCurveI = 0.3
+    var outCurveS = 0.3
+    var outLeftR = 0.15
+    var hasOutput = false
+
+    // ---- live 模式（实时音频律动）：没有任何自发运动，全部动态只由节拍脉冲触发并自行回落到静止 ----
+    var ringVel = new Float32Array(6)  // 圆环扩散速度（acc/秒）；0 表示按源原版每帧 2*speed 推进
+    var livePulseI = 0                 // 强度脉冲包络（节拍触发时拉高，按半衰期回落到 0）
+    var livePulseS = 0                 // 锐度脉冲包络
+    var liveShownI = 0                 // 实际送显值：快速起音跟随包络，避免位移场单帧硬跳
+    var liveShownS = 0
+    var liveClockRate = 0              // 波纹时钟速率冲量：静止时为 0，底波相位不走
+    var RING_RADIUS_PER_ACC = 0.0028   // WGSL 内圆环半径 = acc * 0.0028（单位：屏高）
+    var LIVE_PULSE_HALF_LIFE_SEC = 0.2
+    var LIVE_CLOCK_HALF_LIFE_SEC = 0.16
+    var LIVE_CLOCK_KICK_MIN = 1.4      // 节拍给时钟的初速倍率（相对原版匀速 1.0），按强度在区间内取值
+    var LIVE_CLOCK_KICK_MAX = 2.8
+    var LIVE_RING_HALF_LIFE_SEC = 0.9  // 圆环亮度半衰期，回落到 0（不留常亮余量）
+    // 圆环位移正比于到圆心的距离，从半径 0 出生时头几百毫秒肉眼不可见，故出生半径前置
+    var LIVE_RING_BIRTH_RADIUS = 0.07
+    var LIVE_RING_VEL_MIN = 0.28       // 圆环扩散速度（屏高/秒），按锐度在区间内取值
+    var LIVE_RING_VEL_MAX = 0.6
+    var LIVE_RING_GONE_RADIUS = 0.85   // 环带宽 0.04，外沿超过该半径时整条环已在包络之外
+    // WGSL 内 curveI 映射为 clamp(curveI*5+0.2, 0.2, 0.6)：输入 0 为最小波幅，>=0.08 即饱和
+    var LIVE_CURVE_I_MAX = 0.08
+    var LIVE_CURVE_S_REST = 0.3        // WGSL 内 curveS 映射为 clamp(curveS^5+1, 1, 1.2)
+    var LIVE_CURVE_S_SPAN = 0.62
+    var LIVE_CIRCLE_R_REST = 0.18
+    var LIVE_CIRCLE_R_SPAN = 0.1
 
     // 第一个 t > target 的下标（事件按 t 升序）
     function upperBound(arr, target) {
@@ -377,7 +520,7 @@
       lastPlayMs = t
     }
 
-    // 实时事件直接触发圆环（立刻轮转槽位并写入 amp/speed/acc）
+    // 实时事件直接触发一次脉冲：轮转槽位生成圆环，并拉高波幅/圆心半径/时钟三路包络
     function triggerLiveEvent(ev) {
       if (!ev) return
       var v7 = ringSlot + 1
@@ -389,30 +532,28 @@
       var cs = clamp(Number.isFinite(rawS) ? rawS : 0.1, 0.1, 1)
       amp[v7] = ci * 0.7 + 0.3
       speed[v7] = cs
-      acc[v7] = 0
-      lastLiveBeatMs = waveClockMs
-      lastLiveI = ev.i
-      lastLiveS = ev.s
+      acc[v7] = LIVE_RING_BIRTH_RADIUS / RING_RADIUS_PER_ACC
+      ringVel[v7] = (LIVE_RING_VEL_MIN + (LIVE_RING_VEL_MAX - LIVE_RING_VEL_MIN) * cs) / RING_RADIUS_PER_ACC
+      // 包络取较大值：密集鼓点不会把上一拍尚未回落的脉冲拉低；弱拍也保底给出可见幅度
+      livePulseI = Math.max(livePulseI, 0.45 + 0.55 * ci)
+      livePulseS = Math.max(livePulseS, 0.45 + 0.55 * cs)
+      liveClockRate = Math.max(liveClockRate, LIVE_CLOCK_KICK_MIN + (LIVE_CLOCK_KICK_MAX - LIVE_CLOCK_KICK_MIN) * ci)
     }
 
-    function update(opts) {
-      opts = opts || {}
-      var mode = opts.mode === 'live' ? 'live' : 'sim'
-      var playMsNum = Number(opts.playMs)
-      var playMs = Number.isFinite(playMsNum) ? playMsNum : 0
-      var dtNum = Number(opts.dtSec)
-      var dtSec = Math.max(0, Math.min(0.05, Number.isFinite(dtNum) ? dtNum : 0))
-      var step60 = dtSec * 60
-      // 60fps 下每帧系数 0.3（源 (target - cur) * 0.3 + cur），dt 归一后等价
-      var alpha = step60 > 0 ? 1 - Math.pow(0.7, step60) : 0
-      // dtSec = 0 时波纹时钟与所有相位冻结
-      waveClockMs += dtSec * 1000
-
+    // 推进一帧状态，并把曲线输出写入 outCurveI/outCurveS/outLeftR（冻结帧不调用）
+    function advance(mode, playMs, dtSec, step60, alpha) {
+      var modeChanged = mode !== lastUpdateMode
+      lastUpdateMode = mode
       var curveI = 0.3
       var curveS = 0.3
       var leftCircleR = 0.15
 
       if (mode === 'sim') {
+        // sim 模式时钟与原版一致按墙钟推进；并清掉 live 脉冲状态，切回 live 时不回放过期脉冲
+        waveClockMs += dtSec * 1000
+        livePulseI = 0
+        livePulseS = 0
+        liveClockRate = 0
         // --- 源 WaveBackgroundState.update 320-350 行：节拍触发与游标推进 ---
         var hasTMH = events.length > 0
         if (hasTMH) {
@@ -437,6 +578,7 @@
               amp[v7] = cInten * 0.7 + 0.3
               speed[v7] = cSharp
               acc[v7] = 0.0
+              ringVel[v7] = 0
             }
             // 源仅在 v4 !== oldCursor && v4 < n 时写回 cursor；
             // 若 v4 越过末尾（v4 >= n）或未推进（v4 === oldCursor），cursor 保持原值
@@ -460,35 +602,76 @@
           leftCircleR = 0.15
         }
       } else {
-        // --- live 模式：按最近实时事件年龄给出曲线目标 ---
-        var ageMs = waveClockMs - lastLiveBeatMs
-        var liveTargetI = 0.3
-        var liveTargetS = 0.3
-        if (ageMs <= 1200) {
-          var li = Number.isFinite(lastLiveI) ? lastLiveI : 0.3
-          var ls = Number.isFinite(lastLiveS) ? lastLiveS : 0.3
-          liveTargetI = li * 0.7 + 0.3
-          liveTargetS = ls * 0.7 + 0.3
-          leftCircleR = 0.27
+        // --- live 模式：没有任何自发运动。底波幅、圆心半径、波纹时钟都停在静止值，
+        //     只在 triggerLiveEvent 拉高包络后动一下，再按半衰期回落到静止 ---
+        if (modeChanged) {
+          // 从 sim 切入 live 的首帧直接对齐（sim 的 0.5~0.9 曲线值与 live 量纲不同，缓动会先卡在饱和区再突降）
+          liveShownI = livePulseI
+          liveShownS = livePulseS
         } else {
-          if (ageMs <= 1800) {
-            // 1200..1800ms 线性收回到基线半径，避免圆环半径跳变
-            leftCircleR = 0.27 + (0.15 - 0.27) * ((ageMs - 1200) / 600)
-          } else {
-            leftCircleR = 0.15
-          }
+          liveShownI += (livePulseI - liveShownI) * alpha
+          liveShownS += (livePulseS - liveShownS) * alpha
         }
-        sCurveI = sCurveI + (liveTargetI - sCurveI) * alpha
-        sCurveS = sCurveS + (liveTargetS - sCurveS) * alpha
-        curveI = sCurveI
-        curveS = sCurveS
+        curveI = LIVE_CURVE_I_MAX * liveShownI
+        curveS = LIVE_CURVE_S_REST + LIVE_CURVE_S_SPAN * liveShownS
+        leftCircleR = LIVE_CIRCLE_R_REST + LIVE_CIRCLE_R_SPAN * liveShownI
+        // 切回 sim 时从当前值起步缓动
+        sCurveI = curveI
+        sCurveS = curveS
+
+        // 波纹时钟只吃节拍冲量：鼓点让底波向外涌一段相位，冲量耗尽后相位不再走
+        waveClockMs += dtSec * 1000 * liveClockRate
+        var pulseKeep = Math.pow(0.5, dtSec / LIVE_PULSE_HALF_LIFE_SEC)
+        livePulseI *= pulseKeep
+        livePulseS *= pulseKeep
+        liveClockRate *= Math.pow(0.5, dtSec / LIVE_CLOCK_HALF_LIFE_SEC)
+        // 指数衰减永远到不了 0，低于阈值直接归零，保证无鼓点时画面真正静止
+        if (livePulseI < 0.002) livePulseI = 0
+        if (livePulseS < 0.002) livePulseS = 0
+        if (liveClockRate < 0.01) liveClockRate = 0
+        if (livePulseI === 0 && liveShownI < 0.002) liveShownI = 0
+        if (livePulseS === 0 && liveShownS < 0.002) liveShownS = 0
       }
 
-      // --- 源 377-387 行槽位推进：每帧 acc += 2 * speed（dt 归一） ---
-      // 源循环中除 acc 推进外没有任何 amp 衰减或 acc 自动清零；仅在节拍触发时 acc[slot] = 0
+      // --- 槽位推进 ---
+      // sim 保持源原版逻辑：acc 每帧 += 2*speed（dt 归一），amp 不衰减，仅在事件触发时 acc=0。
+      // live：圆环按各自扩散速度向外走，亮度按半衰期回落到 0，过期圆环彻底消失而不是留一圈常亮底波；
+      // 亮度归零或整条环带走出波源包络（半径 0.8 屏高之外不可见）后槽位停止推进，状态量不再变化
+      var ringKeep = mode === 'live' ? Math.pow(0.5, dtSec / LIVE_RING_HALF_LIFE_SEC) : 1
       for (var i = 1; i <= 5; i++) {
-        acc[i] = acc[i] + 2 * speed[i] * step60
+        if (mode !== 'live') {
+          acc[i] = acc[i] + 2 * speed[i] * step60
+          continue
+        }
+        if (!(amp[i] > 0)) continue
+        acc[i] = acc[i] + (ringVel[i] > 0 ? ringVel[i] * dtSec : 2 * speed[i] * step60)
+        amp[i] = amp[i] * ringKeep
+        if (amp[i] < 0.002 || acc[i] * RING_RADIUS_PER_ACC > LIVE_RING_GONE_RADIUS) amp[i] = 0
       }
+
+      outCurveI = curveI
+      outCurveS = curveS
+      outLeftR = leftCircleR
+      hasOutput = true
+    }
+
+    function update(opts) {
+      opts = opts || {}
+      var playMsNum = Number(opts.playMs)
+      var playMs = Number.isFinite(playMsNum) ? playMsNum : 0
+      var dtNum = Number(opts.dtSec)
+      var dtSec = Math.max(0, Math.min(0.05, Number.isFinite(dtNum) ? dtNum : 0))
+      var step60 = dtSec * 60
+      // 60fps 下每帧系数 0.3（源 (target - cur) * 0.3 + cur），dt 归一后等价
+      var alpha = step60 > 0 ? 1 - Math.pow(0.7, step60) : 0
+      // 冻结帧（dt=0，暂停或冻结取帧）：沿用上一帧的模式与曲线输出，只重写颜色/尺寸/强度。
+      // 暂停时调用方固定传 live，若照此切模式，sim 运行中的曲线会瞬间跳到 live 量纲
+      var frozen = dtSec <= 0 && hasOutput
+      var mode = frozen ? lastUpdateMode : (opts.mode === 'live' ? 'live' : 'sim')
+      if (!frozen) advance(mode, playMs, dtSec, step60, alpha)
+      var curveI = outCurveI
+      var curveS = outCurveS
+      var leftCircleR = outLeftR
 
       // --- 源 354-402 行：填充背景 uniform，索引与源逐项一致 ---
       var f = bgUniform
@@ -529,10 +712,16 @@
       var chh = Number(opts.canvasH)
       f[32] = Number.isFinite(cw) ? cw : 0
       f[33] = Number.isFinite(chh) ? chh : 0
-      // curveI 按基线 0.3 偏移缩放，waveStrength=1 时还原源值
-      var curveIOut = 0.3 + (curveI - 0.3) * waveStrength
-      if (curveIOut < 0.05) curveIOut = 0.05
-      else if (curveIOut > 1.5) curveIOut = 1.5
+      // sim 模式 curveI 按基线 0.3 偏移缩放（还原源值）；live 模式已在 WGSL 有效区间 0~0.08 内，
+      // 只做强度缩放，静止值 0 对应着色器最小波幅
+      var curveIOut
+      if (mode === 'live') {
+        curveIOut = clamp(curveI * waveStrength, 0, 0.085)
+      } else {
+        curveIOut = 0.3 + (curveI - 0.3) * waveStrength
+        if (curveIOut < 0.05) curveIOut = 0.05
+        else if (curveIOut > 1.5) curveIOut = 1.5
+      }
       f[34] = curveIOut
       f[35] = curveS
       f[36] = 0.2; f[37] = 1.0; f[38] = 0.4; f[39] = 0.4
