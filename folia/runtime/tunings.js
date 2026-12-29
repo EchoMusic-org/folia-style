@@ -558,7 +558,7 @@
       label: '波纹',
       groups: [
         { title: '律动', keys: [
-          { key: 'audioDrive', label: '实时音频律动', type: 'switch', default: true, hint: '开启后波纹平时保持静止，只在主程序音频出现鼓点时触发一次脉冲；持续拿不到频谱或样式预览时回退模拟律动，暂停时立即冻结。' },
+          { key: 'audioDrive', label: '实时音频律动', type: 'switch', default: true, hint: '开启后新波纹只在主程序音频出现鼓点时产生，之后自然向外扩散并消失；拿不到音频频谱（含样式预览）时不产生新波纹，不会改用模拟律动。关闭后使用固定节奏的模拟律动。暂停时立即冻结。' },
           { key: 'beatSensitivity', label: '律动灵敏度', type: 'slider', min: 0.5, max: 2, step: 0.05, unit: 'x', default: 1, visibleWhen: { key: 'audioDrive', eq: true } },
           { key: 'waveStrength', label: '波纹强度', type: 'slider', min: 0.3, max: 1.8, step: 0.05, unit: 'x', default: 1 }
         ]},
@@ -573,7 +573,12 @@
         { title: '渲染', keys: [
           { key: 'quality', label: '渲染精度', type: 'segmented', options: [
             { value: 'smooth', label: '省电 1x' }, { value: 'auto', label: '均衡 1.5x' }, { value: 'high', label: '高清 2x' }
-          ], default: 'auto' }
+          ], default: 'auto' },
+          { key: 'frameRate', label: '帧率限制', type: 'segmented', below: true,
+            hint: '限制波纹画面的最高渲染帧率；无限制时跟随屏幕刷新率满帧运行，降低帧率可减少显卡占用。', options: [
+            { value: 30, label: '30' }, { value: 45, label: '45' }, { value: 60, label: '60' },
+            { value: 120, label: '120' }, { value: 0, label: '无限制' }
+          ], default: 0 }
         ]}
       ]
     },

@@ -7,14 +7,14 @@
 
   var STYLE_ID = 'folia-ripple-style'
   var SPEC_FRESH_MS = 350   // 频谱帧新鲜度：超过则本帧不喂节拍检测器
-  var SPEC_LOST_MS = 1500   // 持续拿不到可用频谱超过该时长，才认定无频谱并回退模拟律动
   var DEFAULT_TUNING = {
     audioDrive: true,
     beatSensitivity: 1,
     waveStrength: 1,
     palette: 'theme',
     showBgKeyword: true,
-    quality: 'auto'
+    quality: 'auto',
+    frameRate: 0
   }
 
   function clamp(value, low, high) {
@@ -136,12 +136,12 @@
     var lastTrackKey = null
     var lastSeekSeq
     var lastPlaybackMs = null
-    var lastSpecUsableAt = null  // 最近一次拿到可用频谱帧的时刻（performance.now 毫秒）
 
     var lastRenderedTextMs = null
     var lastRenderedW = 0
     var lastRenderedH = 0
     var lastFrameSnapshot = null
+    var lastTickRenderAt = 0   // 上次 tick 实际驱动 stepFrame 的单调时钟时刻（0 表示尚未驱动过）
 
     function scheduleFontLoad() {
       var doc = (host && host.ownerDocument) || document
@@ -314,16 +314,13 @@
 
       var waveDtSec = rawDt
       var pausedForWave = fs.isPlaying === false || (!isPreviewFrame && spec && spec.state === 'paused')
-      if (lastSpecUsableAt === null) lastSpecUsableAt = nowPerf
       if (pausedForWave) {
-        // 暂停立即冻结波纹时钟与所有节拍（含模拟兜底），不积压事件；
+        // 暂停立即冻结波纹时钟与所有节拍（含模拟律动），不积压事件；
         // wave.update 在 dt=0 时沿用上一帧的模式与曲线，这里传入的 mode 不起作用
         waveDtSec = 0
         detector.reset()
         simClockReady = false
         simActivePrev = false
-        // 暂停期间不计入频谱丢失时长，恢复播放后重新给宽限
-        lastSpecUsableAt = nowPerf
         wave.update({
           mode: 'live',
           playMs: playbackMs,
@@ -334,66 +331,59 @@
           color2: themeTriple[1],
           waveStrength: TUNING.waveStrength
         })
-      } else {
+      } else if (TUNING.audioDrive) {
+        // 实时音频律动：开关开启就只由音频驱动，任何情况下都不回退模拟律动。
+        // 底波与圆环照常推进，新圆环只在检测到节拍时产生；拿不到可用频谱
+        // （样式预览、频谱中断、无频谱来源）时只是不喂检测器，因而不产生新圆环。
         var specUsable = Boolean(
           spec && spec.bins && spec.bins.length > 0 && spec.state === 'playing' &&
           nowPerf - (Number(spec.receivedAt) || 0) <= SPEC_FRESH_MS
         )
-        if (specUsable) lastSpecUsableAt = nowPerf
-        // 实时律动开启时只要频谱没有持续丢失就一直留在 live：
-        // 宿主频谱帧偶发几百毫秒卡顿（实测到过 450ms 间隔），若此时切到模拟律动，
-        // 静止的画面会突然自己动起来又停下。短暂无帧只是不喂检测器，画面保持静止。
-        var useLive = Boolean(
-          TUNING.audioDrive && !isPreviewFrame &&
-          (specUsable || nowPerf - lastSpecUsableAt <= SPEC_LOST_MS)
-        )
-        if (useLive) {
-          // 实时律动：画面没有任何自发运动，只有检测到节拍时触发一次脉冲
-          var ev = specUsable ? detector.feed(spec, playbackMs, TUNING.beatSensitivity) : null
-          if (ev) wave.triggerLiveEvent(ev)
-          wave.update({
-            mode: 'live',
-            playMs: playbackMs,
-            dtSec: waveDtSec,
-            canvasW: lastCanvasOrDefaultW(fs),
-            canvasH: lastCanvasOrDefaultH(fs),
-            color1: themeTriple[0],
-            color2: themeTriple[1],
-            waveStrength: TUNING.waveStrength
-          })
-          simActivePrev = false
-          simClockReady = false
+        var ev = specUsable ? detector.feed(spec, playbackMs, TUNING.beatSensitivity) : null
+        if (ev) wave.triggerLiveEvent(ev)
+        wave.update({
+          mode: 'live',
+          playMs: playbackMs,
+          dtSec: waveDtSec,
+          canvasW: lastCanvasOrDefaultW(fs),
+          canvasH: lastCanvasOrDefaultH(fs),
+          color1: themeTriple[0],
+          color2: themeTriple[1],
+          waveStrength: TUNING.waveStrength
+        })
+        simActivePrev = false
+        simClockReady = false
+      } else {
+        // 模拟律动（仅在实时音频律动关闭时使用）：正常播放按真实播放时间推进；
+        // 预览/poster 用 dt 自走，poster 停稳后波纹仍扩散
+        if (!simClockReady || !simActivePrev) {
+          simClockMs = playbackMs
+          simClockReady = true
+          simWindowTo = 0
+          ensureSimWindow(simClockMs, true)
+          wave.seekTo(simClockMs)
         } else {
-          // 模拟兜底：无律动开关关闭时按真实播放时间推进；预览/poster 用 dt 自走，poster 停稳后波纹仍扩散
-          if (!simClockReady || !simActivePrev) {
-            simClockMs = playbackMs
-            simClockReady = true
-            simWindowTo = 0
-            ensureSimWindow(simClockMs, true)
-            wave.seekTo(simClockMs)
-          } else {
-            simClockMs += waveDtSec * 1000
-            ensureSimWindow(simClockMs, false)
-          }
-          if (!isPreviewFrame && !previewModeFlag && !TUNING.audioDrive) {
-            // 用户关闭实时律动时跟随真实播放进度；偏差过大时重同步模拟游标
-            if (Math.abs(simClockMs - playbackMs) > 400) {
-              simClockMs = playbackMs
-              wave.seekTo(simClockMs)
-            }
-          }
-          simActivePrev = true
-          wave.update({
-            mode: 'sim',
-            playMs: simClockMs,
-            dtSec: waveDtSec,
-            canvasW: lastCanvasOrDefaultW(fs),
-            canvasH: lastCanvasOrDefaultH(fs),
-            color1: themeTriple[0],
-            color2: themeTriple[1],
-            waveStrength: TUNING.waveStrength
-          })
+          simClockMs += waveDtSec * 1000
+          ensureSimWindow(simClockMs, false)
         }
+        if (!isPreviewFrame) {
+          // 跟随真实播放进度；偏差过大时重同步模拟游标
+          if (Math.abs(simClockMs - playbackMs) > 400) {
+            simClockMs = playbackMs
+            wave.seekTo(simClockMs)
+          }
+        }
+        simActivePrev = true
+        wave.update({
+          mode: 'sim',
+          playMs: simClockMs,
+          dtSec: waveDtSec,
+          canvasW: lastCanvasOrDefaultW(fs),
+          canvasH: lastCanvasOrDefaultH(fs),
+          color1: themeTriple[0],
+          color2: themeTriple[1],
+          waveStrength: TUNING.waveStrength
+        })
       }
 
       if (!renderer) return
@@ -593,16 +583,36 @@
         detector.reset()
         simClockReady = false
         simActivePrev = false
-        lastSpecUsableAt = null
       }
       if (TUNING.quality !== prev.quality) resizeDirty = true
+      if (TUNING.frameRate !== prev.frameRate) lastTickRenderAt = 0
       dirty = true
     }
 
+    // 帧率限制只作用于 tick 驱动路径：跳过的帧不推进波形、不提交 GPU 帧，但保存最新快照供初始化/冻结使用；
+    // 实际执行帧把距上次执行的真实墙钟间隔经 dtOverride 传给 stepFrame，保证限帧后波纹扩散速度不变慢。
+    // 播放位置 textPlayMs / playbackMs 取自外部时钟，跳帧本身不会丢进度；renderForFreeze 与首帧强制路径不受限。
     function tick(frameState) {
       if (destroyed || failed || !mounted) return
       lastFrameSnapshot = snapshotFrame(frameState)
-      stepFrame(lastFrameSnapshot, undefined, false)
+      var fps = Number(TUNING.frameRate) || 0
+      if (fps <= 0) {
+        lastTickRenderAt = 0
+        stepFrame(lastFrameSnapshot, undefined, false)
+        return
+      }
+      var nowMs = (window.performance && window.performance.now) ? window.performance.now() : Date.now()
+      var minIntervalMs = 1000 / fps
+      // 尚未产出任何画面时不节流，避免预览或海报预热阶段迟迟不出首帧
+      var intervalDue = lastTickRenderAt > 0 && nowMs - lastTickRenderAt < minIntervalMs - 1
+      if (intervalDue && hasRenderedFrame()) return
+      var dtOverride
+      if (lastTickRenderAt > 0) {
+        // 间隔上限 0.1s：覆盖 30fps 节流周期与常见掉帧，同时避免后台切回后单次大步推进
+        dtOverride = clamp((nowMs - lastTickRenderAt) / 1000, 0, 0.1)
+      }
+      lastTickRenderAt = nowMs
+      stepFrame(lastFrameSnapshot, dtOverride, false)
     }
 
     function hasRenderedFrame() {

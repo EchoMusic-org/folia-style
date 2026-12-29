@@ -454,31 +454,11 @@
     var outCurveS = 0.3
     var outLeftR = 0.15
     var hasOutput = false
-
-    // ---- live 模式（实时音频律动）：没有任何自发运动，全部动态只由节拍脉冲触发并自行回落到静止 ----
-    var ringVel = new Float32Array(6)  // 圆环扩散速度（acc/秒）；0 表示按源原版每帧 2*speed 推进
-    var livePulseI = 0                 // 强度脉冲包络（节拍触发时拉高，按半衰期回落到 0）
-    var livePulseS = 0                 // 锐度脉冲包络
-    var liveShownI = 0                 // 实际送显值：快速起音跟随包络，避免位移场单帧硬跳
-    var liveShownS = 0
-    var liveClockRate = 0              // 波纹时钟速率冲量：静止时为 0，底波相位不走
-    var RING_RADIUS_PER_ACC = 0.0028   // WGSL 内圆环半径 = acc * 0.0028（单位：屏高）
-    var LIVE_PULSE_HALF_LIFE_SEC = 0.2
-    var LIVE_CLOCK_HALF_LIFE_SEC = 0.16
-    var LIVE_CLOCK_KICK_MIN = 1.4      // 节拍给时钟的初速倍率（相对原版匀速 1.0），按强度在区间内取值
-    var LIVE_CLOCK_KICK_MAX = 2.8
-    var LIVE_RING_HALF_LIFE_SEC = 0.9  // 圆环亮度半衰期，回落到 0（不留常亮余量）
-    // 圆环位移正比于到圆心的距离，从半径 0 出生时头几百毫秒肉眼不可见，故出生半径前置
-    var LIVE_RING_BIRTH_RADIUS = 0.07
-    var LIVE_RING_VEL_MIN = 0.28       // 圆环扩散速度（屏高/秒），按锐度在区间内取值
-    var LIVE_RING_VEL_MAX = 0.6
-    var LIVE_RING_GONE_RADIUS = 0.85   // 环带宽 0.04，外沿超过该半径时整条环已在包络之外
-    // WGSL 内 curveI 映射为 clamp(curveI*5+0.2, 0.2, 0.6)：输入 0 为最小波幅，>=0.08 即饱和
-    var LIVE_CURVE_I_MAX = 0.08
-    var LIVE_CURVE_S_REST = 0.3        // WGSL 内 curveS 映射为 clamp(curveS^5+1, 1, 1.2)
-    var LIVE_CURVE_S_SPAN = 0.62
-    var LIVE_CIRCLE_R_REST = 0.18
-    var LIVE_CIRCLE_R_SPAN = 0.1
+    // live 模式（实时音频律动）：底波与圆环的推进、消失完全沿用源原版机制，
+    // 唯一区别是新圆环只在检测到节拍时产生；不做任何按音频能量的连续调制
+    var lastLiveBeatMs = -1e9
+    var lastLiveI = 0
+    var lastLiveS = 0
 
     // 第一个 t > target 的下标（事件按 t 升序）
     function upperBound(arr, target) {
@@ -520,7 +500,7 @@
       lastPlayMs = t
     }
 
-    // 实时事件直接触发一次脉冲：轮转槽位生成圆环，并拉高波幅/圆心半径/时钟三路包络
+    // 实时事件直接触发圆环（立刻轮转槽位并写入 amp/speed/acc，与源节拍触发写法一致）
     function triggerLiveEvent(ev) {
       if (!ev) return
       var v7 = ringSlot + 1
@@ -532,28 +512,22 @@
       var cs = clamp(Number.isFinite(rawS) ? rawS : 0.1, 0.1, 1)
       amp[v7] = ci * 0.7 + 0.3
       speed[v7] = cs
-      acc[v7] = LIVE_RING_BIRTH_RADIUS / RING_RADIUS_PER_ACC
-      ringVel[v7] = (LIVE_RING_VEL_MIN + (LIVE_RING_VEL_MAX - LIVE_RING_VEL_MIN) * cs) / RING_RADIUS_PER_ACC
-      // 包络取较大值：密集鼓点不会把上一拍尚未回落的脉冲拉低；弱拍也保底给出可见幅度
-      livePulseI = Math.max(livePulseI, 0.45 + 0.55 * ci)
-      livePulseS = Math.max(livePulseS, 0.45 + 0.55 * cs)
-      liveClockRate = Math.max(liveClockRate, LIVE_CLOCK_KICK_MIN + (LIVE_CLOCK_KICK_MAX - LIVE_CLOCK_KICK_MIN) * ci)
+      acc[v7] = 0
+      lastLiveBeatMs = waveClockMs
+      lastLiveI = ci
+      lastLiveS = cs
     }
 
     // 推进一帧状态，并把曲线输出写入 outCurveI/outCurveS/outLeftR（冻结帧不调用）
     function advance(mode, playMs, dtSec, step60, alpha) {
-      var modeChanged = mode !== lastUpdateMode
       lastUpdateMode = mode
+      // 波纹时钟两种模式都按墙钟匀速推进，底波始终自然流动
+      waveClockMs += dtSec * 1000
       var curveI = 0.3
       var curveS = 0.3
       var leftCircleR = 0.15
 
       if (mode === 'sim') {
-        // sim 模式时钟与原版一致按墙钟推进；并清掉 live 脉冲状态，切回 live 时不回放过期脉冲
-        waveClockMs += dtSec * 1000
-        livePulseI = 0
-        livePulseS = 0
-        liveClockRate = 0
         // --- 源 WaveBackgroundState.update 320-350 行：节拍触发与游标推进 ---
         var hasTMH = events.length > 0
         if (hasTMH) {
@@ -578,7 +552,6 @@
               amp[v7] = cInten * 0.7 + 0.3
               speed[v7] = cSharp
               acc[v7] = 0.0
-              ringVel[v7] = 0
             }
             // 源仅在 v4 !== oldCursor && v4 < n 时写回 cursor；
             // 若 v4 越过末尾（v4 >= n）或未推进（v4 === oldCursor），cursor 保持原值
@@ -602,51 +575,31 @@
           leftCircleR = 0.15
         }
       } else {
-        // --- live 模式：没有任何自发运动。底波幅、圆心半径、波纹时钟都停在静止值，
-        //     只在 triggerLiveEvent 拉高包络后动一下，再按半衰期回落到静止 ---
-        if (modeChanged) {
-          // 从 sim 切入 live 的首帧直接对齐（sim 的 0.5~0.9 曲线值与 live 量纲不同，缓动会先卡在饱和区再突降）
-          liveShownI = livePulseI
-          liveShownS = livePulseS
+        // --- live 模式：按最近一次实时节拍的年龄给出曲线目标（只由节拍驱动，无节拍时回到基线） ---
+        var ageMs = waveClockMs - lastLiveBeatMs
+        var liveTargetI = 0.3
+        var liveTargetS = 0.3
+        if (ageMs <= 1200) {
+          liveTargetI = lastLiveI * 0.7 + 0.3
+          liveTargetS = lastLiveS * 0.7 + 0.3
+          leftCircleR = 0.27
+        } else if (ageMs <= 1800) {
+          // 1200..1800ms 线性收回到基线半径，避免圆环半径跳变
+          leftCircleR = 0.27 + (0.15 - 0.27) * ((ageMs - 1200) / 600)
         } else {
-          liveShownI += (livePulseI - liveShownI) * alpha
-          liveShownS += (livePulseS - liveShownS) * alpha
+          leftCircleR = 0.15
         }
-        curveI = LIVE_CURVE_I_MAX * liveShownI
-        curveS = LIVE_CURVE_S_REST + LIVE_CURVE_S_SPAN * liveShownS
-        leftCircleR = LIVE_CIRCLE_R_REST + LIVE_CIRCLE_R_SPAN * liveShownI
-        // 切回 sim 时从当前值起步缓动
-        sCurveI = curveI
-        sCurveS = curveS
-
-        // 波纹时钟只吃节拍冲量：鼓点让底波向外涌一段相位，冲量耗尽后相位不再走
-        waveClockMs += dtSec * 1000 * liveClockRate
-        var pulseKeep = Math.pow(0.5, dtSec / LIVE_PULSE_HALF_LIFE_SEC)
-        livePulseI *= pulseKeep
-        livePulseS *= pulseKeep
-        liveClockRate *= Math.pow(0.5, dtSec / LIVE_CLOCK_HALF_LIFE_SEC)
-        // 指数衰减永远到不了 0，低于阈值直接归零，保证无鼓点时画面真正静止
-        if (livePulseI < 0.002) livePulseI = 0
-        if (livePulseS < 0.002) livePulseS = 0
-        if (liveClockRate < 0.01) liveClockRate = 0
-        if (livePulseI === 0 && liveShownI < 0.002) liveShownI = 0
-        if (livePulseS === 0 && liveShownS < 0.002) liveShownS = 0
+        sCurveI = sCurveI + (liveTargetI - sCurveI) * alpha
+        sCurveS = sCurveS + (liveTargetS - sCurveS) * alpha
+        curveI = sCurveI
+        curveS = sCurveS
       }
 
-      // --- 槽位推进 ---
-      // sim 保持源原版逻辑：acc 每帧 += 2*speed（dt 归一），amp 不衰减，仅在事件触发时 acc=0。
-      // live：圆环按各自扩散速度向外走，亮度按半衰期回落到 0，过期圆环彻底消失而不是留一圈常亮底波；
-      // 亮度归零或整条环带走出波源包络（半径 0.8 屏高之外不可见）后槽位停止推进，状态量不再变化
-      var ringKeep = mode === 'live' ? Math.pow(0.5, dtSec / LIVE_RING_HALF_LIFE_SEC) : 1
+      // --- 源 377-387 行槽位推进：每帧 acc += 2 * speed（dt 归一），两种模式相同 ---
+      // 源循环中除 acc 推进外没有任何 amp 衰减或 acc 自动清零：圆环带着原有强度向外走，
+      // 走出波源包络（半径 0.8 屏高）后自然不可见；仅在节拍触发时 acc[slot] = 0
       for (var i = 1; i <= 5; i++) {
-        if (mode !== 'live') {
-          acc[i] = acc[i] + 2 * speed[i] * step60
-          continue
-        }
-        if (!(amp[i] > 0)) continue
-        acc[i] = acc[i] + (ringVel[i] > 0 ? ringVel[i] * dtSec : 2 * speed[i] * step60)
-        amp[i] = amp[i] * ringKeep
-        if (amp[i] < 0.002 || acc[i] * RING_RADIUS_PER_ACC > LIVE_RING_GONE_RADIUS) amp[i] = 0
+        acc[i] = acc[i] + 2 * speed[i] * step60
       }
 
       outCurveI = curveI
@@ -665,7 +618,7 @@
       // 60fps 下每帧系数 0.3（源 (target - cur) * 0.3 + cur），dt 归一后等价
       var alpha = step60 > 0 ? 1 - Math.pow(0.7, step60) : 0
       // 冻结帧（dt=0，暂停或冻结取帧）：沿用上一帧的模式与曲线输出，只重写颜色/尺寸/强度。
-      // 暂停时调用方固定传 live，若照此切模式，sim 运行中的曲线会瞬间跳到 live 量纲
+      // 暂停时调用方固定传 live，若照此切模式，模拟律动运行中暂停会让圆心光斑半径跳变
       var frozen = dtSec <= 0 && hasOutput
       var mode = frozen ? lastUpdateMode : (opts.mode === 'live' ? 'live' : 'sim')
       if (!frozen) advance(mode, playMs, dtSec, step60, alpha)
@@ -712,16 +665,10 @@
       var chh = Number(opts.canvasH)
       f[32] = Number.isFinite(cw) ? cw : 0
       f[33] = Number.isFinite(chh) ? chh : 0
-      // sim 模式 curveI 按基线 0.3 偏移缩放（还原源值）；live 模式已在 WGSL 有效区间 0~0.08 内，
-      // 只做强度缩放，静止值 0 对应着色器最小波幅
-      var curveIOut
-      if (mode === 'live') {
-        curveIOut = clamp(curveI * waveStrength, 0, 0.085)
-      } else {
-        curveIOut = 0.3 + (curveI - 0.3) * waveStrength
-        if (curveIOut < 0.05) curveIOut = 0.05
-        else if (curveIOut > 1.5) curveIOut = 1.5
-      }
+      // curveI 按基线 0.3 偏移缩放，waveStrength=1 时还原源值（两种模式同一量纲）
+      var curveIOut = 0.3 + (curveI - 0.3) * waveStrength
+      if (curveIOut < 0.05) curveIOut = 0.05
+      else if (curveIOut > 1.5) curveIOut = 1.5
       f[34] = curveIOut
       f[35] = curveS
       f[36] = 0.2; f[37] = 1.0; f[38] = 0.4; f[39] = 0.4
