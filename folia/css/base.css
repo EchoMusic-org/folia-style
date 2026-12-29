@@ -328,7 +328,7 @@ html.folia-bg-transparent,html.folia-bg-transparent body{background:transparent}
 .ctrl-progress:hover{height:6px}
 .ctrl-progress-fill{
   height:100%;background:var(--st-t1);border-radius:2px;
-  transition:width 0.1s linear;position:relative;
+  position:relative;
 }
 .ctrl-progress-fill::after{
   content:'';position:absolute;right:-5px;top:50%;transform:translateY(-50%);
@@ -394,10 +394,14 @@ body.folia-mac-platform .close-overlay-btn{left:80px}
   position:absolute;right:0;top:0;bottom:0;width:320px;z-index:15;
   background:var(--st-win);backdrop-filter:blur(20px);
   border-left:1px solid var(--st-fill);
-  transform:translateX(100%);transition:transform 0.35s cubic-bezier(0.4,0,0.2,1);
+  transform:translateX(100%);visibility:hidden;
+  transition:transform 0.35s cubic-bezier(0.4,0,0.2,1),visibility 0s linear 0.35s;
   display:flex;flex-direction:column;
 }
-.queue-panel.open{transform:translateX(0)}
+.queue-panel.open{
+  transform:translateX(0);visibility:visible;
+  transition:transform 0.35s cubic-bezier(0.4,0,0.2,1),visibility 0s;
+}
 .queue-header{padding:18px 18px 10px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--st-fill)}
 .queue-title{font-size:14px;font-weight:600}
 .queue-count{font-size:11px;opacity:0.35;margin-top:2px}
@@ -419,11 +423,14 @@ body.folia-mac-platform .close-overlay-btn{left:80px}
   border:1px solid var(--st-fill);
   box-shadow:0 12px 48px rgba(0,0,0,0.6);
   padding:20px;display:flex;flex-direction:column;align-items:center;
-  transform:translateY(10px);opacity:0;
+  transform:translateY(10px);opacity:0;visibility:hidden;
   pointer-events:none;
-  transition:all 0.25s cubic-bezier(0.4,0,0.2,1);
+  transition:opacity 0.25s cubic-bezier(0.4,0,0.2,1),transform 0.25s cubic-bezier(0.4,0,0.2,1),visibility 0s linear 0.25s;
 }
-.settings-menu.open{transform:translateY(0);opacity:1;pointer-events:auto}
+.settings-menu.open{
+  transform:translateY(0);opacity:1;visibility:visible;pointer-events:auto;
+  transition:opacity 0.25s cubic-bezier(0.4,0,0.2,1),transform 0.25s cubic-bezier(0.4,0,0.2,1),visibility 0s;
+}
 /* 封面 */
 .sm-cover{
   width:240px;height:240px;border-radius:16px;overflow:hidden;

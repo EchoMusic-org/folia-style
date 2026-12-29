@@ -6,7 +6,27 @@
   if (window.FoliaRippleGPU) return
 
   var UNIFORM_BYTES = 92 * 4 // 23 个 vec4<f32> = 368 字节
+  // 背景是平滑低频色块，全屏重片元计算降到半分辨率离屏执行再线性上采样，像素开销降为 1/4；
+  // 文字层仍在主画布原分辨率绘制，清晰度不受影响。
+  var BG_RENDER_SCALE = 0.5
+  var BG_BLIT_WGSL = [
+    '@group(0) @binding(1) var bgSrcTex: texture_2d<f32>;',
+    '@group(0) @binding(2) var bgSrcSampler: sampler;',
+    'struct BgBlitVsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };',
+    '@vertex fn bgBlitVs(@builtin(vertex_index) vi: u32) -> BgBlitVsOut {',
+    '  var positions = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));',
+    '  let p = positions[vi];',
+    '  var out: BgBlitVsOut;',
+    '  out.pos = vec4<f32>(p, 0.0, 1.0);',
+    '  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);',
+    '  return out;',
+    '}',
+    '@fragment fn bgBlitFs(in: BgBlitVsOut) -> @location(0) vec4<f32> {',
+    '  return textureSampleLevel(bgSrcTex, bgSrcSampler, in.uv, 0.0);',
+    '}'
+  ].join('\n')
   var documents = new WeakMap()
+  var blitPipelines = new WeakMap() // 按 device 缓存上采样管线
 
   function errorOf(message, code, cause) {
     var error = new Error(message + (cause && cause.message ? '：' + cause.message : ''))
@@ -198,10 +218,26 @@
     return shared
   }
 
+  function getBlitPipeline(device, format, pipelineLayout) {
+    var cached = blitPipelines.get(device)
+    if (cached && cached.format === format) return cached.pipeline
+    var module = device.createShaderModule({ label: 'ripple-bg-blit', code: BG_BLIT_WGSL })
+    var pipeline = device.createRenderPipeline({
+      label: 'ripple-bg-blit',
+      layout: pipelineLayout,
+      vertex: { module: module, entryPoint: 'bgBlitVs' },
+      fragment: { module: module, entryPoint: 'bgBlitFs', targets: [{ format: format }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' }
+    })
+    blitPipelines.set(device, { format: format, pipeline: pipeline })
+    return pipeline
+  }
+
   function createRenderer(canvas, shared, device, format, options) {
     var context = canvas.getContext('webgpu')
     if (!context) throw errorOf('无法获取 WebGPU canvas 上下文', 'RIPPLE_GPU_CONTEXT')
     context.configure({ device: device, format: format, alphaMode: 'opaque' })
+    var blitPipeline = getBlitPipeline(device, format, shared.pipelineLayout)
 
     var width = 2
     var height = 2
@@ -222,6 +258,37 @@
     })
     var uniformSlots = []
     var textEntries = []
+    var bgTargetTexture = null
+    var bgTargetView = null
+    var bgTargetW = 0
+    var bgTargetH = 0
+    var bgBlitBindGroup = null
+
+    function ensureBgTarget() {
+      var bw = Math.max(2, Math.round(width * BG_RENDER_SCALE))
+      var bh = Math.max(2, Math.round(height * BG_RENDER_SCALE))
+      if (bgTargetTexture && bw === bgTargetW && bh === bgTargetH) return
+      if (bgTargetTexture) {
+        try { bgTargetTexture.destroy() } catch (e) { /* 忽略重复销毁 */ }
+      }
+      bgTargetW = bw
+      bgTargetH = bh
+      bgTargetTexture = device.createTexture({
+        label: 'ripple-bg-scaled',
+        size: [bw, bh],
+        format: format,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
+      })
+      bgTargetView = bgTargetTexture.createView()
+      bgBlitBindGroup = device.createBindGroup({
+        layout: shared.bgl,
+        entries: [
+          { binding: 0, resource: { buffer: bgUniformBuf } },
+          { binding: 1, resource: bgTargetView },
+          { binding: 2, resource: shared.sampler }
+        ]
+      })
+    }
 
     function ensureSlots(count) {
       while (uniformSlots.length < count) {
@@ -324,7 +391,23 @@
         device.queue.writeBuffer(slot.buffer, 0, slot.arrayBuffer, 0, UNIFORM_BYTES)
       }
 
+      ensureBgTarget()
       var enc = device.createCommandEncoder()
+      // 第一趟：重片元背景画到半分辨率离屏纹理
+      var bgPass = enc.beginRenderPass({
+        colorAttachments: [{
+          view: bgTargetView,
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store'
+        }]
+      })
+      bgPass.setPipeline(shared.pipelines.AudioVisualizerEffect)
+      bgPass.setBindGroup(0, bgBindGroup)
+      bgPass.draw(3, 1, 0, 0)
+      bgPass.end()
+
+      // 第二趟：主画布先线性上采样贴背景，再按原分辨率叠画文字层
       var targetView = params.targetView || context.getCurrentTexture().createView()
       var pass = enc.beginRenderPass({
         colorAttachments: [{
@@ -334,8 +417,8 @@
           storeOp: 'store'
         }]
       })
-      pass.setPipeline(shared.pipelines.AudioVisualizerEffect)
-      pass.setBindGroup(0, bgBindGroup)
+      pass.setPipeline(blitPipeline)
+      pass.setBindGroup(0, bgBlitBindGroup)
       pass.draw(3, 1, 0, 0)
       for (var j = 0; j < items.length; j += 1) {
         var drawItem = items[j]
@@ -383,6 +466,11 @@
         try { uniformSlots[i].buffer.destroy() } catch (e) { /* 忽略 */ }
       }
       uniformSlots = []
+      if (bgTargetTexture) {
+        try { bgTargetTexture.destroy() } catch (e) { /* 忽略 */ }
+        bgTargetTexture = null
+        bgTargetView = null
+      }
       try { bgUniformBuf.destroy() } catch (e) { /* 忽略 */ }
       try { context.unconfigure() } catch (e) { /* 忽略 */ }
       // 共享的 device / pipelines / lut / sampler 不在这里销毁，供后续实例复用
