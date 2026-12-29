@@ -19,18 +19,6 @@
     LEAD_PUNCT_RE = /^[\s"'“”‘’（）()【】\[\]{}<>《》「」『』.,!?;:、，。！？；：…—\-~`@#$%^&*_+=|\\/]+/
   }
 
-  var NON_CONTENT_RE
-  try {
-    // 空白或标点（用于判断单字补齐时寻找非空白非标点字素）
-    NON_CONTENT_RE = /^[\s\p{P}]+$/u
-  } catch (e) {
-    NON_CONTENT_RE = /^[\s"'“”‘’（）()【】\[\]{}<>《》「」『』.,!?;:、，。！？；：…—\-~]+$/
-  }
-
-  function isContentGrapheme(g) {
-    return !!g && !NON_CONTENT_RE.test(g)
-  }
-
   // ==========================================================================
   // 1. 行时间窗口
   // ==========================================================================
@@ -143,23 +131,10 @@
       return trimmedW || fallbackKeyword()
     }
 
-    // 中文/表意字：保证最终字素数落在 1..5
+    // 中文/表意字：字素数 1..5，单字词直接保留 1 字不向后补字，>5 截断到 5 字
     var gs = Array.from(w)
     var outGs = gs.length > 5 ? gs.slice(0, 5) : gs.slice()
     if (outGs.length === 0) return fallbackKeyword()
-    if (outGs.length === 1) {
-      // 单字词：从原文出现位置向后补齐到连续 2 个非空白非标点字素
-      var baseIdx = typeof wordSeg.index === 'number' ? wordSeg.index : text.indexOf(w)
-      if (!(baseIdx >= 0)) baseIdx = 0
-      // 按 UTF-16 子串切出后续文本，再按字素（码点）推进
-      var restGs = Array.from(text.slice(baseIdx))
-      var picked = []
-      for (var k = 0; k < restGs.length && picked.length < 2; k++) {
-        if (isContentGrapheme(restGs[k])) picked.push(restGs[k])
-      }
-      if (!picked.length) picked.push(outGs[0])
-      outGs = picked.slice(0, 2)
-    }
     return outGs.join('')
   }
 
