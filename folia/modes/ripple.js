@@ -28,7 +28,7 @@
     style.textContent = [
       '.fr-root{position:absolute;inset:0;overflow:hidden;pointer-events:none;background:#09090b;container-type:size}',
       '.fr-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}',
-      '.fr-status{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;box-sizing:border-box;text-align:center;color:rgba(255,255,255,.88);background:radial-gradient(circle at 50% 50%,rgba(143,107,242,.2),rgba(9,9,11,1) 72%);font-family:var(--lyric-font-family,system-ui,sans-serif);user-select:none}',
+      '.fr-status{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;box-sizing:border-box;text-align:center;color:rgba(255,255,255,.88);background:radial-gradient(circle at 50% 50%,rgba(143,107,242,.2),rgba(9,9,11,1) 72%);font-family:var(--global-font-family,system-ui,sans-serif);user-select:none}',
       '.fr-status-title{font-size:clamp(15px,2.2cqw,28px);font-weight:600}',
       '.fr-status-body{max-width:82%;font-size:clamp(11px,1.35cqw,16px);line-height:1.6;color:rgba(255,255,255,.62)}',
       '.fr-root[data-gpu-state="ready"] .fr-status{display:none}'

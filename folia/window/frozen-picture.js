@@ -390,7 +390,8 @@
     }
     var hostEl = ensureStageHost()
     var stage = document.createElement('div')
-    stage.style.cssText = 'position:absolute;inset:0;overflow:hidden'
+    // 歌词挂载层显式继承播放页歌词字体（克隆根带内联字体栈，插入全局字体的样式卡片后也不丢失）
+    stage.style.cssText = 'position:absolute;inset:0;overflow:hidden;font-family:var(--lyric-font-family,"Inter","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif)'
     hostEl.appendChild(stage)
     var instance = null
     var disposed = false

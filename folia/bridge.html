@@ -213,16 +213,25 @@
 (function(){
 'use strict';
 
-// ===== 歌词字体（字体族由宿主设置；字号/字重由插件样式设置窗口设置） =====
+// ===== 字体族（由宿主下发：界面用主程序全局字体，仅歌词与副字幕用播放页歌词字体；字号/字重由样式设置窗口设置） =====
 var foliaDefaultFont='"Inter","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif'
 var foliaLyricFontFamily=''
+var foliaGlobalFontFamily=''
 window.foliaGetLyricFontFamily=function(){
   return foliaLyricFontFamily||foliaDefaultFont
+}
+window.foliaGetGlobalFontFamily=function(){
+  return foliaGlobalFontFamily||foliaDefaultFont
 }
 function applyLyricFontFamily(family){
   var f=String(family||'').trim()
   foliaLyricFontFamily=f
   document.documentElement.style.setProperty('--lyric-font-family',f||foliaDefaultFont)
+}
+function applyGlobalFontFamily(family){
+  var f=String(family||'').trim()
+  foliaGlobalFontFamily=f
+  document.documentElement.style.setProperty('--global-font-family',f||foliaDefaultFont)
 }
 // 主程序强调色（主程序 themeStore.accentColor，由宿主侧 init/appearance 消息下发）
 var foliaHostAccentColor=''
@@ -1101,9 +1110,12 @@ window.addEventListener('message',function(ev){
           broadcastTheme();
         }
       }
-      // 应用宿主歌词字体
+      // 应用宿主歌词字体与全局界面字体
       if(init.lyricFontFamily){
         applyLyricFontFamily(init.lyricFontFamily);
+      }
+      if(init.globalFontFamily){
+        applyGlobalFontFamily(init.globalFontFamily);
       }
       if(init.hostAccentColor!==undefined){
         applyHostAccentColor(init.hostAccentColor);
@@ -1232,6 +1244,9 @@ window.addEventListener('message',function(ev){
       var appearancePayload=d.payload||{};
       if(appearancePayload.lyricFontFamily){
         applyLyricFontFamily(appearancePayload.lyricFontFamily);
+      }
+      if(appearancePayload.globalFontFamily){
+        applyGlobalFontFamily(appearancePayload.globalFontFamily);
       }
       if(appearancePayload.hostAccentColor!==undefined){
         applyHostAccentColor(appearancePayload.hostAccentColor);

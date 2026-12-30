@@ -55,6 +55,8 @@
       'text-align:center', 'padding:0 16px', 'z-index:20',
       'pointer-events:none', 'display:flex', 'flex-direction:column', 'align-items:center',
       'gap:8px', 'opacity:0', 'transform:translateY(20px)',
+      // 副字幕属于歌词文本，跟随播放页歌词字体；其余界面元素继承全局字体
+      'font-family:var(--lyric-font-family,"Inter","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif)',
       'transition:opacity 0.24s ease-out, transform 0.24s ease-out'
     ].join(';')
 

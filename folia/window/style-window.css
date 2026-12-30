@@ -42,7 +42,7 @@
   box-shadow:0 24px 80px rgba(0,0,0,0.55);
   display:grid;grid-template-rows:60px minmax(0,1fr);
   color:var(--st-t1);
-  font-family:var(--lyric-font-family,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);
+  font-family:var(--global-font-family,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);
   overflow:hidden;
   animation:fsw-in 0.22s ease-out;
 }
@@ -116,7 +116,7 @@
   background:rgba(0,0,0,0.5);
 }
 /* 舞台内模式挂载点（复用 folia-mode-host 命名习惯） */
-.fsw-stage-host{position:absolute;inset:0;overflow:hidden}
+.fsw-stage-host{position:absolute;inset:0;overflow:hidden;font-family:var(--lyric-font-family,'Inter','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif)}
 
 /* 样式架 */
 .fsw-shelf-wrap{flex-shrink:0;display:flex;flex-direction:column;min-width:0}

@@ -12,7 +12,7 @@
   var DEFAULT_TUNING = { quality: 'auto', driftSpeed: 1, cardScale: 1, hoverLift: 12 }
 
   var STYLE_TEXT = [
-    '.fw-root{position:absolute;inset:0;overflow:hidden;container-type:size;pointer-events:auto;color:#fff;font-family:var(--lyric-font-family,"Inter","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif);-webkit-font-smoothing:antialiased;user-select:none;-webkit-user-select:none}',
+    '.fw-root{position:absolute;inset:0;overflow:hidden;container-type:size;pointer-events:auto;color:#fff;font-family:var(--global-font-family,"Inter","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif);-webkit-font-smoothing:antialiased;user-select:none;-webkit-user-select:none}',
     '.fw-collage{position:absolute;inset:0;overflow:hidden;cursor:grab;outline:none;touch-action:none;isolation:isolate;background:transparent}',
     '.fw-collage[data-dragging=true]{cursor:grabbing}',
     '.fw-collage:focus-visible{outline:none}',
@@ -48,7 +48,7 @@
     '.fw-focus-shade{position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,color-mix(in srgb,var(--fw-tint,#101420) 80%,transparent) 1cqw,transparent 16.55cqw)}',
     '.fw-focus-magic{position:absolute;left:-2px;right:-2px;bottom:-2px;height:calc(46.35% + 2px);border-radius:inherit;pointer-events:none;background:linear-gradient(180deg,transparent,color-mix(in srgb,var(--fw-tint,#101420) 50%,transparent) 60%,color-mix(in srgb,var(--fw-tint,#101420) 50%,transparent))}',
     '.fw-focus[data-lyrics=open] .fw-focus-shade,.fw-focus[data-lyrics=open] .fw-focus-magic{display:none}',
-    '.fw-focus-lyrics{position:absolute;inset:0;border-radius:inherit;pointer-events:none;animation:fw-lyrics-in .52s cubic-bezier(.22,1,.36,1) both}',
+    '.fw-focus-lyrics{position:absolute;inset:0;border-radius:inherit;pointer-events:none;font-family:var(--lyric-font-family,"Inter","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif);animation:fw-lyrics-in .52s cubic-bezier(.22,1,.36,1) both}',
     '.fw-focus[data-lyrics=closed] .fw-focus-lyrics{display:none}',
     '@keyframes fw-lyrics-in{from{transform:translateY(100%)}to{transform:translateY(0)}}',
     '.fw-focus-veil{position:absolute;inset:0;border-radius:inherit;background:color-mix(in srgb,var(--fw-tint,#101420) 40%,transparent);pointer-events:none}',

@@ -25,7 +25,9 @@
   --st-err:#ef6f6f;
   --fsw-accent:#00f5d4;
 }
-html,body{width:100%;height:100%;overflow:hidden;background:var(--st-page,#09090b);color:var(--st-t1,#f4f4f5);font-family:var(--lyric-font-family,'Inter','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',system-ui,sans-serif);-webkit-font-smoothing:antialiased;-webkit-user-drag:none;drag:none}
+html,body{width:100%;height:100%;overflow:hidden;background:var(--st-page,#09090b);color:var(--st-t1,#f4f4f5);font-family:var(--global-font-family,'Inter','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',system-ui,sans-serif);-webkit-font-smoothing:antialiased;-webkit-user-drag:none;drag:none}
+/* 界面控件、菜单与样式设置窗口继承 body 的全局字体；仅歌词模式宿主、场景借入歌词宿主默认继承播放页歌词字体 */
+#folia-mode-host,#folia-scene-root{font-family:var(--lyric-font-family,'Inter','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',system-ui,sans-serif)}
 /* 透明背景模式（transparent 背景 mount 时挂类）：根层让出背景，透出宿主窗口毛玻璃/透明材质 */
 html.folia-bg-transparent,html.folia-bg-transparent body{background:transparent}
 

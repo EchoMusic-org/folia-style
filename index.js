@@ -570,6 +570,7 @@ function createPlayerFrame(ctx, closeOverlay, bridgeOptions) {
       const buildAppearancePayload = () => {
         const settings = ctx.stores.settings || ctx.settings
         let lyricFontFamily = ''
+        let globalFontFamily = ''
         try {
           if (typeof settings?.buildLyricFontFamily === 'function') {
             lyricFontFamily = settings.buildLyricFontFamily()
@@ -577,8 +578,16 @@ function createPlayerFrame(ctx, closeOverlay, bridgeOptions) {
         } catch (error) {
           console.warn('[FoliaBridge] 读取歌词字体失败', error)
         }
+        try {
+          if (typeof settings?.buildGlobalFontFamily === 'function') {
+            globalFontFamily = settings.buildGlobalFontFamily()
+          }
+        } catch (error) {
+          console.warn('[FoliaBridge] 读取全局字体失败', error)
+        }
         return {
           lyricFontFamily: String(lyricFontFamily || '').trim(),
+          globalFontFamily: String(globalFontFamily || '').trim(),
           hostAccentColor: readHostAccentColor(),
         }
       }
@@ -723,6 +732,7 @@ function createPlayerFrame(ctx, closeOverlay, bridgeOptions) {
             String(settings?.lyricFont || ''),
             String(settings?.globalFont || ''),
             buildAppearancePayload().lyricFontFamily,
+            buildAppearancePayload().globalFontFamily,
             String(ctx.stores.theme?.accentColor || ''),
           ].join('::'),
           () => {
