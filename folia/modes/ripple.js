@@ -96,6 +96,7 @@
 
     var theme = null
     var themeTriple = Wave.deriveThemeTriple(null, TUNING.palette)
+    var bgColorTransition = Wave.createBgColorTransition()
     var lines = []
     var lineWindows = []
     var globalFontScale = 1
@@ -277,6 +278,12 @@
 
       if (fs.lines && fs.lines !== lines) applyLines(fs.lines)
       if (fs.theme && fs.theme !== theme) applyTheme(fs.theme)
+      // 主程序强调色若在 tick 间变化（getter 直读），即使未触发 setTheme 也在本帧更新目标三元组
+      if (TUNING.palette === 'theme') applyTheme(theme)
+      // 背景颜色固定 2 秒按 CIE LCH 短路线平滑过渡（墙钟计时，暂停/限帧不影响时长）；
+      // 文字颜色仍取目标三元组，避免过渡期间每帧重排并重建文字纹理
+      var bgColorSample = bgColorTransition.update(themeTriple, nowPerf)
+      var bgTriple = bgColorSample.colors
 
       var spec = fs.audioSpectrum
       var isPreviewFrame = Boolean(fs.isPreview) || previewModeFlag
@@ -327,8 +334,8 @@
           dtSec: 0,
           canvasW: lastCanvasOrDefaultW(fs),
           canvasH: lastCanvasOrDefaultH(fs),
-          color1: themeTriple[0],
-          color2: themeTriple[1],
+          color1: bgTriple[0],
+          color2: bgTriple[1],
           waveStrength: TUNING.waveStrength
         })
       } else if (TUNING.audioDrive) {
@@ -347,8 +354,8 @@
           dtSec: waveDtSec,
           canvasW: lastCanvasOrDefaultW(fs),
           canvasH: lastCanvasOrDefaultH(fs),
-          color1: themeTriple[0],
-          color2: themeTriple[1],
+          color1: bgTriple[0],
+          color2: bgTriple[1],
           waveStrength: TUNING.waveStrength
         })
         simActivePrev = false
@@ -380,8 +387,8 @@
           dtSec: waveDtSec,
           canvasW: lastCanvasOrDefaultW(fs),
           canvasH: lastCanvasOrDefaultH(fs),
-          color1: themeTriple[0],
-          color2: themeTriple[1],
+          color1: bgTriple[0],
+          color2: bgTriple[1],
           waveStrength: TUNING.waveStrength
         })
       }
@@ -392,10 +399,8 @@
       var W = size.W
       var H = size.H
 
-      // 主程序强调色若在 tick 间变化（getter 直读），即使未触发 setTheme 也在下一帧更新三元组与文字颜色
-      if (TUNING.palette === 'theme') applyTheme(theme)
-
-      if (!pausedForWave && !forceRender && !dirty && lastRenderedTextMs === textPlayMs && lastRenderedW === W && lastRenderedH === H) {
+      // 过渡进行中及刚好结束的末帧必须提交 GPU，不能被「文字未变」的早退跳过
+      if (!pausedForWave && !bgColorSample.active && !forceRender && !dirty && lastRenderedTextMs === textPlayMs && lastRenderedW === W && lastRenderedH === H) {
         return
       }
 

@@ -862,6 +862,228 @@
     return paletteToTriple(findPalette('purple'))
   }
 
+  // ==========================================================================
+  // 7. 背景颜色 LCH 短路线过渡（状态机参考 WinIsland backdrop.rs，LCH 与色相路径参考 color.rs）
+  // ==========================================================================
+  var BG_COLOR_TRANSITION_MS = 2000   // 过渡时长固定 2 秒（无用户设置项）
+  var LCH_ACHROMATIC_CHROMA = 1e-4    // CIE LCH 彩度低于该值视为无彩色（灰），不携带稳定色相
+  var LAB_EPSILON = 216 / 24389
+  var LAB_KAPPA = 24389 / 27
+  var D50_X = 0.3457 / 0.3585
+  var D50_Z = (1 - 0.3457 - 0.3585) / 0.3585
+
+  function normalizeRgb01(rgb) {
+    var out = [0, 0, 0]
+    for (var i = 0; i < 3; i++) {
+      var v = rgb ? Number(rgb[i]) : 0
+      out[i] = Number.isFinite(v) ? clamp(v, 0, 1) : 0
+    }
+    return out
+  }
+
+  function decodeSrgb01(value) {
+    return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4)
+  }
+
+  function encodeSrgb01(value) {
+    var v = clamp(value, 0, 1)
+    return v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055
+  }
+
+  function lightnessFromY(y) {
+    return y > LAB_EPSILON ? 116 * Math.cbrt(y) - 16 : LAB_KAPPA * y
+  }
+
+  // 0..1 sRGB → CIE LCH（D50 白点，与 WinIsland color.rs color_to_lch 同一矩阵口径）；
+  // 无彩色 h 为 null，由短路线借用另一端色相，避免灰色参与色相绕圈。
+  function rgb01ToLch(rgb) {
+    var c = normalizeRgb01(rgb)
+    var r = decodeSrgb01(c[0])
+    var g = decodeSrgb01(c[1])
+    var b = decodeSrgb01(c[2])
+    var x = (0.436065742824811 * r + 0.3851514688337912 * g + 0.14307845442264197 * b) / D50_X
+    var y = 0.22249319175623702 * r + 0.7168870538238823 * g + 0.06061979053616537 * b
+    var z = (0.013923904500943465 * r + 0.09708128566574634 * g + 0.7140993584005155 * b) / D50_Z
+    var fx = (lightnessFromY(x) + 16) / 116
+    var fy = (lightnessFromY(y) + 16) / 116
+    var fz = (lightnessFromY(z) + 16) / 116
+    var a = 500 * (fx - fy)
+    var bb = 200 * (fy - fz)
+    var chroma = Math.hypot(a, bb)
+    var l = lightnessFromY(y)
+    var hue = chroma > LCH_ACHROMATIC_CHROMA ? (((Math.atan2(bb, a) * 180 / Math.PI) % 360) + 360) % 360 : null
+    return { l: l, c: chroma, h: hue }
+  }
+
+  // CIE Lab（D50）→ 线性 sRGB（D65），矩阵与 WinIsland color.rs lab_to_linear 一致
+  function labToLinearSrgb(l, a, b) {
+    var fy = (l + 16) / 116
+    var inv = function (v) {
+      var cube = v * v * v
+      return cube > LAB_EPSILON ? cube : (116 * v - 16) / LAB_KAPPA
+    }
+    var x = inv(fy + a / 500) * D50_X
+    var y = inv(fy)
+    var z = inv(fy - b / 200) * D50_Z
+    return [
+      3.1341359569958707 * x - 1.6173863321612538 * y - 0.4906619460083532 * z,
+      -0.978795502912089 * x + 1.916254567259524 * y + 0.03344273116131949 * z,
+      0.07195537988411677 * x - 0.2289768264158322 * y + 1.405386058324125 * z
+    ]
+  }
+
+  // LCH 短路线色相路径：返回 [起始色相, 最短有向角差]；
+  // 任一端无彩色时借用另一端色相且角差为 0（WinIsland color.rs hue_path 的 short 分支）。
+  function shortHuePath(fromHue, toHue) {
+    var fromValid = Number.isFinite(fromHue)
+    var toValid = Number.isFinite(toHue)
+    var start = fromValid ? fromHue : (toValid ? toHue : 0)
+    var end = toValid ? toHue : start
+    if (!fromValid || !toValid) return [start, 0]
+    var delta = (((end - start) % 360) + 360) % 360
+    if (delta > 180 || (delta === 180 && end < start)) delta -= 360
+    return [start, delta]
+  }
+
+  // 固定明度与色相、只二分压缩彩度收进 sRGB 色域，避免直接截断 RGB 通道造成色相偏移
+  function lchToRgb01InGamut(l, c, h) {
+    var ll = clamp(l, 0, 100)
+    var cc = Math.max(0, Number.isFinite(c) ? c : 0)
+    var rad = h * Math.PI / 180
+    var cosH = Math.cos(rad)
+    var sinH = Math.sin(rad)
+    var toLinear = function (chroma) {
+      return labToLinearSrgb(ll, chroma * cosH, chroma * sinH)
+    }
+    var inGamut = function (lin) {
+      for (var i = 0; i < 3; i++) {
+        if (lin[i] < -1e-6 || lin[i] > 1 + 1e-6) return false
+      }
+      return true
+    }
+    var linear = toLinear(cc)
+    if (!inGamut(linear)) {
+      var low = 0
+      var high = cc
+      for (var step = 0; step < 14; step++) {
+        var mid = (low + high) / 2
+        if (inGamut(toLinear(mid))) low = mid
+        else high = mid
+      }
+      linear = toLinear(low)
+    }
+    return [encodeSrgb01(linear[0]), encodeSrgb01(linear[1]), encodeSrgb01(linear[2])]
+  }
+
+  // 把一次 (from, to) 的 LCH 换算与色相路径预先算好，过渡期间每帧只做插值与色域收拢
+  function prepareLchSegment(fromRgb, toRgb) {
+    var from = normalizeRgb01(fromRgb)
+    var to = normalizeRgb01(toRgb)
+    var fl = rgb01ToLch(from)
+    var tl = rgb01ToLch(to)
+    var hp = shortHuePath(fl.h, tl.h)
+    return { from: from, to: to, fl: fl, tl: tl, hueStart: hp[0], hueDelta: hp[1] }
+  }
+
+  function sampleLchSegment(seg, t) {
+    var k = clamp(Number(t) || 0, 0, 1)
+    if (k <= 0) return seg.from.slice()
+    if (k >= 1) return seg.to.slice()
+    var l = seg.fl.l + (seg.tl.l - seg.fl.l) * k
+    var c = seg.fl.c + (seg.tl.c - seg.fl.c) * k
+    var h = (((seg.hueStart + seg.hueDelta * k) % 360) + 360) % 360
+    return lchToRgb01InGamut(l, c, h)
+  }
+
+  function interpolateRgb01LchShort(fromRgb, toRgb, t) {
+    return sampleLchSegment(prepareLchSegment(fromRgb, toRgb), t)
+  }
+
+  function copyColorList(list) {
+    return list.map(function (rgb) { return normalizeRgb01(rgb) })
+  }
+
+  function sameColorList(a, b) {
+    if (!a || !b || a.length !== b.length) return false
+    for (var i = 0; i < a.length; i++) {
+      for (var j = 0; j < 3; j++) {
+        if (Math.abs(a[i][j] - b[i][j]) > 1e-6) return false
+      }
+    }
+    return true
+  }
+
+  /**
+   * 背景颜色渐变过渡状态机（参考 WinIsland backdrop.rs 的 BgTransition）：
+   * - 首次采样直接落到目标色，不做初始过渡；
+   * - 目标色变化时以「当前显示色」作为新起点重新计时 2 秒，过渡中再次换色不跳变；
+   * - 进度按传入的单调墙钟毫秒计算（不受暂停、dt 冻结或限帧影响），smoothstep 缓动 3t²-2t³；
+   * - 颜色插值在 CIE LCH 空间沿最短色相路线进行；
+   * - 返回的 active 在过渡期间及刚好走完的末帧为 true，提示调用方必须提交这一帧渲染。
+   */
+  function createBgColorTransition() {
+    var targetColors = null
+    var displayColors = null
+    var segments = null
+    var startAtMs = null
+
+    function reset(nextColors) {
+      var list = Array.isArray(nextColors) && nextColors.length ? nextColors : [[1, 1, 1]]
+      targetColors = copyColorList(list)
+      displayColors = copyColorList(list)
+      segments = null
+      startAtMs = null
+      return displayColors
+    }
+
+    function update(nextColors, nowMs) {
+      var list = Array.isArray(nextColors) && nextColors.length ? nextColors : targetColors
+      if (!list) return { colors: reset([[1, 1, 1]]), active: false }
+      var now = Number.isFinite(nowMs) ? nowMs : Date.now()
+
+      if (targetColors === null) {
+        return { colors: reset(list), active: false }
+      }
+
+      if (!sameColorList(list, targetColors)) {
+        // 以当前显示色快照为新起点（WinIsland t.from = t.display），连续换色无跳变
+        var fromSnapshot = copyColorList(displayColors)
+        var nextTarget = copyColorList(list)
+        targetColors = nextTarget
+        segments = fromSnapshot.map(function (fromRgb, idx) {
+          return prepareLchSegment(fromRgb, nextTarget[idx])
+        })
+        startAtMs = now
+      }
+
+      if (startAtMs === null) {
+        return { colors: displayColors, active: false }
+      }
+
+      var progress = clamp((now - startAtMs) / BG_COLOR_TRANSITION_MS, 0, 1)
+      var eased = progress * progress * (3 - 2 * progress)
+      if (progress >= 1) {
+        displayColors = copyColorList(targetColors)
+        segments = null
+        startAtMs = null
+        return { colors: displayColors, active: true }
+      }
+
+      displayColors = segments.map(function (seg) { return sampleLchSegment(seg, eased) })
+      return { colors: displayColors, active: true }
+    }
+
+    function isTransitioning() {
+      return startAtMs !== null
+    }
+
+    return {
+      update: update,
+      reset: reset,
+      isTransitioning: isTransitioning
+    }
+  }
+
   window.FoliaRippleWave = {
     buildDemoEvents: buildDemoEvents,
     createBeatDetector: createBeatDetector,
@@ -869,6 +1091,10 @@
     resolvePhase: resolvePhase,
     writeLayerUniform: writeLayerUniform,
     deriveThemeTriple: deriveThemeTriple,
-    rgb01ToCss: rgb01ToCss
+    rgb01ToCss: rgb01ToCss,
+    rgb01ToLch: rgb01ToLch,
+    shortHuePath: shortHuePath,
+    interpolateRgb01LchShort: interpolateRgb01LchShort,
+    createBgColorTransition: createBgColorTransition
   }
 })()
