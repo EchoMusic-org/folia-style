@@ -9,7 +9,6 @@
 
   var FLAKE_FLOATS = 10
   var speed = 0.55
-  var ARRIVING_MARK = 'data-picture-arriving'
 
   // 两层雪参数（相对 1280×720 面积，k = H/1000），与上游 nebbiaSnowFall.ts LAYERS 一致
   var LAYERS = [
@@ -136,7 +135,6 @@
     var destroyed = false
     var mounted = false
     var ready = false       // 街景 program 已完成链接与 uniform 初始化
-    var settled = false     // 街景已就绪或已确定降级（供缩略图冻结等待）
     var latestTheme = null
     var previous = -Infinity
     var lastT = 74
@@ -176,7 +174,7 @@
       gl.drawArrays(gl.TRIANGLES, 0, 3)
     }
 
-    // 画一帧街景与飘雪；force 供 resize / renderForFreeze / 主题刷新跳过 30fps 节流
+    // 画一帧街景与飘雪；force 供 resize / 脏帧跳过 30fps 节流
     function draw(t, frozen, force) {
       if (destroyed || !mounted || !snowCanvas || !snowCtx) return
       if (typeof t === 'number' && Number.isFinite(t)) lastT = t
@@ -268,7 +266,6 @@
         rootEl.setAttribute('data-snow-state', 'ready')
       } catch (error) {
         release()
-        settled = true
         if (rootEl) rootEl.setAttribute('data-snow-state', 'fallback')
         console.warn('[Folia][miro] 雪夜街景不可用，退回底色与飘雪', error)
       }
@@ -277,17 +274,14 @@
     function restore() {
       streetCanvas.style.visibility = 'hidden'
       ready = false
-      settled = false
       if (rootEl) rootEl.setAttribute('data-snow-state', 'loading')
       resize()
       if (!gl || gl.isContextLost()) {
-        settled = true
         if (rootEl) rootEl.setAttribute('data-snow-state', 'fallback')
         return
       }
       var Shaders = window.FoliaMiroSnowGlsl
       if (!Shaders || !Shaders.NEBBIA_VS || !Shaders.NEBBIA_FOG_FS) {
-        settled = true
         if (rootEl) rootEl.setAttribute('data-snow-state', 'fallback')
         return
       }
@@ -298,7 +292,6 @@
       gl.deleteShader(vs)
       gl.deleteShader(fs)
       program = linked
-      streetCanvas.setAttribute(ARRIVING_MARK, '')
 
       // 非阻塞冷编：KHR_parallel_shader_compile 轮询完成后再查链接，期间先画雪和歌词
       var paintStreet = function () {
@@ -311,8 +304,6 @@
         setup(linked)
         resize()
         applyPalette()
-        streetCanvas.removeAttribute(ARRIVING_MARK)
-        settled = true
       }
       paintStreet()
     }
@@ -321,7 +312,6 @@
       if (event && event.preventDefault) event.preventDefault()
       if (streetCanvas) streetCanvas.style.visibility = 'hidden'
       release()
-      settled = true
       if (rootEl) rootEl.setAttribute('data-snow-state', 'lost')
     }
 
@@ -358,7 +348,7 @@
 
       snowCtx = snowCanvas.getContext('2d')
       try {
-        gl = streetCanvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: true })
+        gl = streetCanvas.getContext('webgl2', { antialias: false, alpha: false })
       } catch (e) {
         gl = null
       }
@@ -377,10 +367,6 @@
     function setTheme(theme) {
       latestTheme = theme
       if (ready) applyPalette()
-    }
-
-    function isSettled() {
-      return settled
     }
 
     function destroy() {
@@ -416,7 +402,6 @@
       setTheme: setTheme,
       draw: draw,
       resize: resize,
-      isSettled: isSettled,
       destroy: destroy
     }
   }

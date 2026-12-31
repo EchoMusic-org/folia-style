@@ -1,5 +1,6 @@
 // 米偌雪夜街景 GLSL（由 dev/build-miro-snow-glsl.mjs 从 folia-major 提取生成，请勿手改）
 // 源文件：nebbiaSceneCommonGlsl.ts / nebbiaSpotGlsl.ts / nebbiaSceneGlsl.ts / nebbiaShaders.ts（输入合并 SHA-256：4ffe537e42b7acddf2dd92071dcde60e10a78a5317cd0ed1956d38d6b4df70f1）
+// 上游 folia-major：commit 未记录（源目录不是 git 仓库，package.json 版本 0.8.6）
 // 与雾笺共享版 nebbia-glsl.js 相互独立：仅包含街景预渲染 NEBBIA_VS + NEBBIA_FOG_FS（含雪地与雪人分支）。
 (function () {
   'use strict'

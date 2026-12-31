@@ -587,7 +587,8 @@
     function applyWordVisual(item, wallNow) {
       var v = sampleWordVisual(item, wallNow)
       var r = Math.round(v.rgb[0]), g = Math.round(v.rgb[1]), b = Math.round(v.rgb[2])
-      var blurStr = v.blur > 0.03 ? 'blur(' + v.blur.toFixed(2) + 'px)' : 'blur(0px)'
+      // 稳定态写 none：blur(0px) 仍是生效的滤镜，每个已唱字都会继续走滤镜绘制路径
+      var blurStr = v.blur > 0.03 ? 'blur(' + v.blur.toFixed(2) + 'px)' : 'none'
       var sig = v.scale.toFixed(4) + '|' + v.opacity.toFixed(3) + '|' + r + ',' + g + ',' + b + '|' + blurStr
       if (sig !== item._sig) {
         item.el.style.transform = 'scale(' + v.scale.toFixed(4) + ')'

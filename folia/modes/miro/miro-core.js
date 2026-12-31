@@ -15,7 +15,8 @@
     swapTranslation: false,
     transparent: false,
     keywordColors: true,
-    themeColorMix: 1
+    themeColorMix: 1,
+    frameRate: 0
   }
 
   function clamp(value, low, high) {
@@ -37,7 +38,8 @@
       swapTranslation: src.swapTranslation === true,
       transparent: transparent,
       keywordColors: typeof src.keywordColors === 'boolean' ? src.keywordColors : d.keywordColors,
-      themeColorMix: numberWithin(src.themeColorMix, d.themeColorMix, 0, 1)
+      themeColorMix: numberWithin(src.themeColorMix, d.themeColorMix, 0, 1),
+      frameRate: numberWithin(src.frameRate, d.frameRate, 0, 240)
     }
   }
 

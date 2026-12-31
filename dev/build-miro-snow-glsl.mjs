@@ -2,15 +2,45 @@
 // 生成插件内自包含模块 folia/modes/miro/miro-snow-glsl.js（随仓库提交、直接进发布 zip，无需 CI 联网）。
 // 背景：插件 modes/nebbia/nebbia-glsl.js 是较早版本，缺少 uSnowNight/uSnowLight/snowGround/snowman 分支，
 // 因此米偌单独携带一份新版街景着色器，不改共享的雾笺着色器，避免影响雾笺现有画面。
-// 用法：node dev/build-miro-snow-glsl.mjs [folia-major 根目录]（或设环境变量 FOLIA_MAJOR_DIR）。
+// 用法：node dev/build-miro-snow-glsl.mjs <folia-major 根目录> [上游 commit]
+//   源目录也可用环境变量 FOLIA_MAJOR_DIR 给出；必须显式指定，脚本不带任何机器相关的默认路径。
+//   上游修订依次取：第二个参数 / 环境变量 FOLIA_MAJOR_COMMIT / 源目录的 git HEAD；
+//   源目录是不带 .git 的源码包时请手动传入，否则产物只能记下 package.json 版本号，无法精确回溯。
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const majorDir = path.resolve(process.argv[2] || process.env.FOLIA_MAJOR_DIR || 'A:/folia-major-main')
+const majorArg = process.argv[2] || process.env.FOLIA_MAJOR_DIR
+if (!majorArg) {
+    console.error('用法：node dev/build-miro-snow-glsl.mjs <folia-major 根目录> [上游 commit]（或设环境变量 FOLIA_MAJOR_DIR）')
+    process.exit(1)
+}
+const majorDir = path.resolve(majorArg)
 const nebbiaDir = path.join(majorDir, 'src', 'components', 'visualizer', 'nebbia')
+if (!fs.existsSync(nebbiaDir)) {
+    console.error(`未找到上游雾笺源码目录：${nebbiaDir}`)
+    process.exit(1)
+}
+
+function resolveUpstreamRevision() {
+    const explicit = String(process.argv[3] || process.env.FOLIA_MAJOR_COMMIT || '').trim()
+    if (explicit) return `commit ${explicit}`
+    // 只认源目录自己的仓库：源码包若解压在别的仓库里，git 会向上找到无关仓库的 HEAD
+    if (fs.existsSync(path.join(majorDir, '.git'))) {
+        try {
+            const head = execFileSync('git', ['-C', majorDir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+            const dirty = execFileSync('git', ['-C', majorDir, 'status', '--porcelain', '--', 'src/components/visualizer/nebbia'], { encoding: 'utf8' }).trim()
+            if (head) return `commit ${head}${dirty ? '（雾笺目录有未提交改动）' : ''}`
+        } catch (error) { /* 没装 git 或仓库损坏：退回版本号 */ }
+    }
+    let version = ''
+    try { version = String(JSON.parse(fs.readFileSync(path.join(majorDir, 'package.json'), 'utf8')).version || '') } catch (error) { /* 忽略 */ }
+    return `commit 未记录（源目录不是 git 仓库${version ? `，package.json 版本 ${version}` : ''}）`
+}
+const upstreamRevision = resolveUpstreamRevision()
 const OUT_FILE = path.join(ROOT, 'folia', 'modes', 'miro', 'miro-snow-glsl.js')
 
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex')
@@ -73,6 +103,7 @@ const asLines = (text) => '[\n' + text.split('\n').map(line => '      ' + JSON.s
 const output = [
     '// 米偌雪夜街景 GLSL（由 dev/build-miro-snow-glsl.mjs 从 folia-major 提取生成，请勿手改）',
     `// 源文件：nebbiaSceneCommonGlsl.ts / nebbiaSpotGlsl.ts / nebbiaSceneGlsl.ts / nebbiaShaders.ts（输入合并 SHA-256：${inputDigest}）`,
+    `// 上游 folia-major：${upstreamRevision}`,
     '// 与雾笺共享版 nebbia-glsl.js 相互独立：仅包含街景预渲染 NEBBIA_VS + NEBBIA_FOG_FS（含雪地与雪人分支）。',
     '(function () {',
     "  'use strict'",
@@ -90,4 +121,4 @@ const output = [
 
 fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true })
 fs.writeFileSync(OUT_FILE, output)
-console.log(`[miro-snow-glsl] 生成完成：VS ${nebbiaVs.length} 字符、FS ${miroFogFs.length} 字符（SHA-256 ${inputDigest.slice(0, 12)}…）→ ${path.relative(ROOT, OUT_FILE)}`)
+console.log(`[miro-snow-glsl] 生成完成：VS ${nebbiaVs.length} 字符、FS ${miroFogFs.length} 字符（SHA-256 ${inputDigest.slice(0, 12)}…，上游 ${upstreamRevision}）→ ${path.relative(ROOT, OUT_FILE)}`)

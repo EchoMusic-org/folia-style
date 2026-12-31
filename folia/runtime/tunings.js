@@ -607,6 +607,13 @@
           // 上游雪夜时 SliderRow disabled；雪夜下纸面/墨色/题注色均不用 palette，插件 panel-kit 无 disabled 故隐藏
           { key: 'themeColorMix', label: '主题色占比', type: 'slider', min: 0, max: 1, step: 0.01, unit: 'percent', default: 1,
             hint: '0% 使用米偌原色，100% 让纸面、波纹、歌词和字幕跟随主题。', visibleWhen: { key: 'snowNight', neq: true } }
+        ]},
+        { title: '渲染', keys: [
+          { key: 'frameRate', label: '帧率限制', type: 'segmented', below: true,
+            hint: '限制纸面与歌词的最高渲染帧率；无限制时跟随屏幕刷新率满帧运行，降低帧率可减少处理器与显卡占用。', options: [
+            { value: 30, label: '30' }, { value: 45, label: '45' }, { value: 60, label: '60' },
+            { value: 120, label: '120' }, { value: 0, label: '无限制' }
+          ], default: 0 }
         ]}
       ]
     },

@@ -175,6 +175,7 @@
 <script src="runtime/theme.js"></script>
 <script src="runtime/lyrics-data.js"></script>
 <script src="runtime/tunings.js"></script>
+<script src="runtime/frame-limiter.js"></script>
 <script src="runtime/seed-hash.js"></script>
 <script src="runtime/oklab.js"></script>
 <script src="runtime/theme-color-math.js"></script>
@@ -216,12 +217,8 @@
 // ===== 字体族（由宿主下发：界面用主程序全局字体，仅歌词与副字幕用播放页歌词字体；字号/字重由样式设置窗口设置） =====
 var foliaDefaultFont='"Inter","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif'
 var foliaLyricFontFamily=''
-var foliaGlobalFontFamily=''
 window.foliaGetLyricFontFamily=function(){
   return foliaLyricFontFamily||foliaDefaultFont
-}
-window.foliaGetGlobalFontFamily=function(){
-  return foliaGlobalFontFamily||foliaDefaultFont
 }
 function applyLyricFontFamily(family){
   var f=String(family||'').trim()
@@ -230,7 +227,6 @@ function applyLyricFontFamily(family){
 }
 function applyGlobalFontFamily(family){
   var f=String(family||'').trim()
-  foliaGlobalFontFamily=f
   document.documentElement.style.setProperty('--global-font-family',f||foliaDefaultFont)
 }
 // 主程序强调色（主程序 themeStore.accentColor，由宿主侧 init/appearance 消息下发）
@@ -345,9 +341,80 @@ var CUSTOM_RAF_ID_BASE=1000000;
 var customRafNextId=CUSTOM_RAF_ID_BASE;
 var customRafScheduledId=0;
 var lastCustomRafAt=0;
-// 非壁纸帧控路径的原生 rAF 兜底定时器表（rafId → timeoutId）
-var nativeRafFallbackTimers=new Map();
-var NATIVE_RAF_FALLBACK_MS=18;
+// ===== 原生 rAF 停摆看门狗（非壁纸帧控路径） =====
+// 本页是跨进程子框架。实测（Electron 43）：窗口没露出（最小化、还原到其他窗口背后）时，主页面还在出帧，
+// 本页的原生 rAF 与 document.timeline 却可能完全停住，document.hidden 仍为 false；
+// 窗口露出后要过一会儿（测到过不足 1 秒，也测到过 4 秒以上）才恢复。
+// 所以正常路径直通原生 rAF（对齐 vsync，不挂任何逐帧定时器）；只有原生帧持续沉默
+// 才改由定时器按最近测得的帧间隔排帧，原生帧一回来立即退出。
+// 接管只救得了 rAF 驱动的逻辑；依赖 WAAPI / CSS 动画时间轴的模式在停摆期间仍然不动。
+var nativeRafPending=new Map();     // rafId → 回调（原生帧尚未执行的）
+var lastNativeFrameAt=performance.now();
+var rafWaitingSince=lastNativeFrameAt;  // 待执行表由空变非空的时刻：空闲期不计入沉默时长
+var nativeFrameIntervalMs=1000/60;  // 健康状态下的原生帧间隔（指数平滑）
+var nativeFrameSeen=false;
+var rafStallActive=false;
+var rafStallSuspected=false;
+var rafWatchdogTimer=0;
+// 运行中的阈值必须明显大于 1 秒：窗口最小化时 Chromium 把帧降到约每秒 1 次，那是合法降频，不能接管
+var RAF_STALL_MS=2500;
+// 页面加载后一帧都没来过时用短阈值：刚打开歌词页就停摆的话，不能让歌词先僵住两秒多
+var RAF_FIRST_FRAME_STALL_MS=300;
+var RAF_WATCHDOG_INTERVAL_MS=500;
+var RAF_FIRST_FRAME_POLL_MS=100;
+// 超时后隔这么久再确认一次：主线程长任务刚结束时，定时器可能排在原生帧前面执行
+var RAF_STALL_CONFIRM_MS=60;
+
+function noteNativeFrame(ts){
+  var gap=ts-lastNativeFrameAt;
+  // 同一帧内的多个回调间隔为 0；暂停降频（90ms 续帧）与后台 1Hz 帧不代表屏幕刷新间隔
+  if(gap>2&&gap<50)nativeFrameIntervalMs+=(gap-nativeFrameIntervalMs)*0.1;
+  lastNativeFrameAt=ts;
+  nativeFrameSeen=true;
+  if(rafStallActive){
+    rafStallActive=false;
+    console.info('[Folia] 原生 rAF 已恢复，退出定时器排帧');
+  }
+}
+function armRafWatchdog(delay){
+  if(rafWatchdogTimer)return;
+  var wait=delay||(rafStallActive?nativeFrameIntervalMs:(nativeFrameSeen?RAF_WATCHDOG_INTERVAL_MS:RAF_FIRST_FRAME_POLL_MS));
+  rafWatchdogTimer=setTimeout(runRafWatchdog,wait);
+}
+function runRafWatchdog(){
+  rafWatchdogTimer=0;
+  if(!nativeRafPending.size||wallpaperRafControlled){
+    rafStallSuspected=false;
+    return;
+  }
+  if(!rafStallActive){
+    var silentMs=performance.now()-Math.max(lastNativeFrameAt,rafWaitingSince);
+    if(silentMs<(nativeFrameSeen?RAF_STALL_MS:RAF_FIRST_FRAME_STALL_MS)){
+      rafStallSuspected=false;
+      armRafWatchdog();
+      return;
+    }
+    if(!rafStallSuspected){
+      rafStallSuspected=true;
+      armRafWatchdog(RAF_STALL_CONFIRM_MS);
+      return;
+    }
+    rafStallSuspected=false;
+    rafStallActive=true;
+    console.warn('[Folia] 原生 rAF 已沉默 '+Math.round(silentMs)+'ms，改用定时器排帧（间隔 '+nativeFrameIntervalMs.toFixed(1)+'ms）');
+  }
+  var batch=[];
+  nativeRafPending.forEach(function(cb,id){
+    nativeCancelAnimationFrame(id);
+    batch.push(cb);
+  });
+  nativeRafPending.clear();
+  var now=performance.now();
+  for(var i=0;i<batch.length;i++){
+    try{batch[i](now)}catch(e){console.error('[Folia] rAF 回调异常',e)}
+  }
+  if(nativeRafPending.size)armRafWatchdog();
+}
 
 function ensureCustomRafLoop(){
   if(customRafScheduledId||!customRafCallbacks.size||wallpaperFrameMode.frozen)return;
@@ -373,22 +440,14 @@ function runCustomRafFrame(now){
 window.requestAnimationFrame=function(cb){
   if(typeof cb!=='function')return nativeRequestAnimationFrame(cb);
   if(!wallpaperRafControlled){
-    // 跨源 OOPIF 可能被 Chromium 误判 document.hidden（画面仍满幅可见、IO 比例为 1），原生 rAF 被完全暂停，
-    // 导致 bridge tick 与模式内 rAF 回调停摆（字位置在、状态机却不推进高亮）。原生 rAF 18ms 未触发则用定时器兜底执行。
-    var rafId=nativeRequestAnimationFrame(function(now){
-      var pendingTimer=nativeRafFallbackTimers.get(rafId);
-      if(pendingTimer!==undefined){
-        clearTimeout(pendingTimer);
-        nativeRafFallbackTimers.delete(rafId);
-      }
-      cb(now);
+    if(!nativeRafPending.size)rafWaitingSince=performance.now();
+    var rafId=nativeRequestAnimationFrame(function(ts){
+      nativeRafPending.delete(rafId);
+      noteNativeFrame(ts);
+      cb(ts);
     });
-    var fallbackTimer=setTimeout(function(){
-      nativeRafFallbackTimers.delete(rafId);
-      nativeCancelAnimationFrame(rafId);
-      cb(performance.now());
-    },NATIVE_RAF_FALLBACK_MS);
-    nativeRafFallbackTimers.set(rafId,fallbackTimer);
+    nativeRafPending.set(rafId,cb);
+    armRafWatchdog();
     return rafId;
   }
   var id=customRafNextId++;
@@ -397,19 +456,20 @@ window.requestAnimationFrame=function(cb){
   return id;
 };
 window.cancelAnimationFrame=function(id){
-  if(nativeRafFallbackTimers.has(id)){
-    clearTimeout(nativeRafFallbackTimers.get(id));
-    nativeRafFallbackTimers.delete(id);
+  // 按所在的表分流而不是按数值大小：原生 id 逐次递增，长时间播放后会越过自定义 id 的起点
+  if(nativeRafPending.delete(id)){
+    nativeCancelAnimationFrame(id);
+    return;
   }
-  if(typeof id==='number'&&id>=CUSTOM_RAF_ID_BASE){
-    customRafCallbacks.delete(id);
+  if(customRafCallbacks.delete(id)){
     if(!customRafCallbacks.size&&customRafScheduledId){
       nativeCancelAnimationFrame(customRafScheduledId);
       customRafScheduledId=0;
     }
     return;
   }
-  nativeCancelAnimationFrame(id);
+  // 两张表都不认识的是已执行过的旧 id。帧控窗口对外发出的都是自定义 id，透传给原生接口可能误杀内部排帧
+  if(!wallpaperRafControlled)nativeCancelAnimationFrame(id);
 };
 window.addEventListener('message',function(ev){
   var d=ev.data;

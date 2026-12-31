@@ -76,6 +76,8 @@
     var mounted = false
     var destroyed = false
     var drawCount = 0
+    var fontsDoc = null   // 注册了字体加载监听的文档（预览舞台与主页面可能不是同一个）
+    var frameLimiter = window.FoliaFrameLimiter.create()
 
     var theme = null
     var lines = []
@@ -325,7 +327,7 @@
       }
     }
 
-    function drawFrame(force) {
+    function drawFrame() {
       if (destroyed || !mounted || !ctx || !canvas || !host) return
       var fs = lastFs || {}
       if (!width || !height) return
@@ -355,10 +357,10 @@
       var palette = Core.miroPalette(theme || DEFAULT_THEME, subtitleTheme, isDaylight, TUNING.themeColorMix)
 
       // 雪夜有自己的独立画布，每帧调用（内部按歌词时钟差值限到约 30fps，暂停时 dt=0 自然冻结）
-      if (snowInstance) snowInstance.draw(t, false, Boolean(force || dirty))
+      if (snowInstance) snowInstance.draw(t, false, dirty)
 
       // 纸面与文字都在同一主 canvas：t 未变且无脏标记时不重画（与上游 currentTime.on('change', draw) 等价）
-      var shouldDraw = Boolean(force || dirty || pageDirty || t !== lastDrawnT || snowInstance)
+      var shouldDraw = Boolean(dirty || pageDirty || t !== lastDrawnT || snowInstance)
       if (!shouldDraw) return
       lastDrawnT = t
 
@@ -366,10 +368,13 @@
       ctx.setTransform(1, 0, 0, 1, 0, 0)
       ctx.globalAlpha = 1
       ctx.save()
-      ctx.scale(canvas.width / 1600, canvas.height / 900)
-      if (flags.transparent) ctx.clearRect(0, 0, 1600, 900)
-      else Core.drawMiroPaper(ctx, t, power, isDaylight, 1, palette)
-      ctx.restore()
+      try {
+        ctx.scale(canvas.width / 1600, canvas.height / 900)
+        if (flags.transparent) ctx.clearRect(0, 0, 1600, 900)
+        else Core.drawMiroPaper(ctx, t, power, isDaylight, 1, palette)
+      } finally {
+        ctx.restore()
+      }
 
       if (!showText) {
         drawCount += 1
@@ -379,12 +384,7 @@
       }
 
       var displayArr = ensureDisplayLines(Array.isArray(fs.lines) ? fs.lines : lines)
-      var lineIndex = -1
-      if (window.FoliaLyricPhase && typeof window.FoliaLyricPhase.computeLyricPhase === 'function') {
-        lineIndex = window.FoliaLyricPhase.computeLyricPhase(displayArr, t).lineIndex
-      } else if (typeof fs.currentLineIndex === 'number') {
-        lineIndex = fs.currentLineIndex
-      }
+      var lineIndex = window.FoliaLyricPhase.computeLyricPhase(displayArr, t).lineIndex
       if (lineIndex !== lastLineIndex) {
         lastLineIndex = lineIndex
         source.decisions.clear()
@@ -400,7 +400,20 @@
       var small = Math.min(width / 85, height / 46)
       var subFamily = 'Georgia, serif'
 
+      // 绘制中途抛错会被 tick 吞掉，这里必须保证出栈，否则画布状态栈每帧多一层
       ctx.save()
+      try {
+        drawText(fs, flags, palette, t, lineIndex, motion, color, small, subFamily)
+      } finally {
+        ctx.restore()
+      }
+
+      drawCount += 1
+      dirty = false
+      pageDirty = false
+    }
+
+    function drawText(fs, flags, palette, t, lineIndex, motion, color, small, subFamily) {
       ctx.scale(canvas.width / width, canvas.height / height)
       ctx.textBaseline = 'middle'
       ctx.fillStyle = color
@@ -482,11 +495,6 @@
           }
         }
       }
-      ctx.restore()
-
-      drawCount += 1
-      dirty = false
-      pageDirty = false
     }
 
     // 题注已在纸面下方绘制：主页面宿主下隐藏共享底部字幕，避免重复（预览/缩略图/场景表面不动全局单例）
@@ -577,6 +585,7 @@
       }
       if (doc.fonts && typeof doc.fonts.addEventListener === 'function') {
         doc.fonts.addEventListener('loadingdone', onFontsLoadingDone)
+        fontsDoc = doc
       }
 
       layoutCanvas()
@@ -623,6 +632,7 @@
         merged.snowNight = false
       }
       TUNING = resolveTuning(merged)
+      if (TUNING.frameRate !== prev.frameRate) frameLimiter.reset()
       pageDirty = true
       dirty = true
     }
@@ -634,8 +644,16 @@
       layoutCanvas()
       if (flagsDirtyCheck()) dirty = true
       hideSharedSubtitle()
+      // 帧率限制：纸面每帧整幅重画，开销与呈现频率成正比。歌词进度取自外部时钟，跳帧不丢进度；
+      // 首帧与脏帧（尺寸、主题、调参变化）不等节拍，避免界面操作后画面滞后
+      var fps = TUNING.frameRate
+      if (fps > 0) {
+        if (!frameLimiter.shouldRender(fps, drawCount === 0 || dirty || pageDirty)) return
+      } else {
+        frameLimiter.reset()
+      }
       try {
-        drawFrame(false)
+        drawFrame()
       } catch (error) {
         var now = Date.now()
         if (now - lastErrorLogAt > 5000) {
@@ -659,23 +677,6 @@
       return changed
     }
 
-    function hasRenderedFrame() {
-      return drawCount > 0 && (!snowInstance || snowInstance.isSettled())
-    }
-
-    function renderForFreeze() {
-      if (!mounted || destroyed || !ctx) return false
-      try {
-        refreshMeta(true)
-        layoutCanvas()
-        dirty = true
-        drawFrame(true)
-        return drawCount > 0
-      } catch (e) {
-        return false
-      }
-    }
-
     function destroy() {
       if (destroyed) return
       destroyed = true
@@ -683,8 +684,9 @@
         try { resizeObserver.disconnect() } catch (e) { /* 忽略 */ }
         resizeObserver = null
       }
-      if (typeof document !== 'undefined' && document.fonts && typeof document.fonts.removeEventListener === 'function') {
-        try { document.fonts.removeEventListener('loadingdone', onFontsLoadingDone) } catch (e) { /* 忽略 */ }
+      if (fontsDoc) {
+        try { fontsDoc.fonts.removeEventListener('loadingdone', onFontsLoadingDone) } catch (e) { /* 忽略 */ }
+        fontsDoc = null
       }
       if (snowInstance) {
         try { snowInstance.destroy() } catch (e) { /* 忽略 */ }
@@ -713,8 +715,6 @@
       setTuning: setTuning,
       setSubtitleEnabled: setSubtitleEnabled,
       tick: tick,
-      hasRenderedFrame: hasRenderedFrame,
-      renderForFreeze: renderForFreeze,
       destroy: destroy
     }
   }

@@ -142,7 +142,7 @@
     var lastRenderedW = 0
     var lastRenderedH = 0
     var lastFrameSnapshot = null
-    var lastTickRenderAt = 0   // 上次 tick 实际驱动 stepFrame 的单调时钟时刻（0 表示尚未驱动过）
+    var frameLimiter = window.FoliaFrameLimiter.create()
 
     function scheduleFontLoad() {
       var doc = (host && host.ownerDocument) || document
@@ -590,48 +590,31 @@
         simActivePrev = false
       }
       if (TUNING.quality !== prev.quality) resizeDirty = true
-      if (TUNING.frameRate !== prev.frameRate) lastTickRenderAt = 0
+      if (TUNING.frameRate !== prev.frameRate) frameLimiter.reset()
       dirty = true
     }
 
-    // 帧率限制只作用于 tick 驱动路径：跳过的帧不推进波形、不提交 GPU 帧，但保存最新快照供初始化/冻结使用；
+    // 帧率限制只作用于 tick 驱动路径：跳过的帧不推进波形、不提交 GPU 帧，但保存最新快照供渲染器就绪后的首帧使用；
     // 实际执行帧把距上次执行的真实墙钟间隔经 dtOverride 传给 stepFrame，保证限帧后波纹扩散速度不变慢。
-    // 播放位置 textPlayMs / playbackMs 取自外部时钟，跳帧本身不会丢进度；renderForFreeze 与首帧强制路径不受限。
+    // 播放位置 textPlayMs / playbackMs 取自外部时钟，跳帧本身不会丢进度；首帧强制路径不受限。
     function tick(frameState) {
       if (destroyed || failed || !mounted) return
       lastFrameSnapshot = snapshotFrame(frameState)
       var fps = Number(TUNING.frameRate) || 0
       if (fps <= 0) {
-        lastTickRenderAt = 0
+        frameLimiter.reset()
         stepFrame(lastFrameSnapshot, undefined, false)
         return
       }
-      var nowMs = (window.performance && window.performance.now) ? window.performance.now() : Date.now()
-      var minIntervalMs = 1000 / fps
-      // 尚未产出任何画面时不节流，避免预览或海报预热阶段迟迟不出首帧
-      var intervalDue = lastTickRenderAt > 0 && nowMs - lastTickRenderAt < minIntervalMs - 1
-      if (intervalDue && hasRenderedFrame()) return
-      var dtOverride
-      if (lastTickRenderAt > 0) {
-        // 间隔上限 0.1s：覆盖 30fps 节流周期与常见掉帧，同时避免后台切回后单次大步推进
-        dtOverride = clamp((nowMs - lastTickRenderAt) / 1000, 0, 0.1)
-      }
-      lastTickRenderAt = nowMs
+      // 尚未产出任何画面时不节流，避免预览预热阶段迟迟不出首帧
+      if (!frameLimiter.shouldRender(fps, !hasRenderedFrame())) return
+      // 间隔上限 0.1s：覆盖 30fps 节流周期与常见掉帧，同时避免后台切回后单次大步推进
+      var dtOverride = frameLimiter.elapsedSec === null ? undefined : clamp(frameLimiter.elapsedSec, 0, 0.1)
       stepFrame(lastFrameSnapshot, dtOverride, false)
     }
 
     function hasRenderedFrame() {
       return Boolean(renderer && !failed && renderer.getSubmittedFrames() > 0)
-    }
-
-    function renderForFreeze() {
-      if (!renderer || failed || destroyed || !mounted) return false
-      try {
-        stepFrame(lastFrameSnapshot, 0, true)
-        return renderer.getSubmittedFrames() > 0
-      } catch (e) {
-        return false
-      }
     }
 
     function destroy() {
@@ -669,8 +652,6 @@
       setFontScale: setFontScale,
       setTuning: setTuning,
       tick: tick,
-      hasRenderedFrame: hasRenderedFrame,
-      renderForFreeze: renderForFreeze,
       destroy: destroy
     }
   }
