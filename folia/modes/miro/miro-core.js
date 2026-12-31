@@ -5,7 +5,8 @@
 // 插件适配差异（不改全局 lyrics-data.js，避免波及其他模式）：
 //   插件 adaptLine 无 characters 时已生成均分 words 但未标 estimatedWordTiming，且 line.endTime 被拉成下一行起点；
 //   这里按上游 parserCore 纯 LRC 口径补回 estimateLrcLineEndTime + estimatedWordTiming:true（untimed 书写节奏所需），
-//   有真实逐字 characters 的行用末字 endTime 作为演唱结束时间，让间奏/曲终自然消隐、短留白（≤0.6s）沿用上一页。
+//   有真实逐字 characters 的行用末字 endTime 作为演唱结束时间供书写节奏用；页面驻留时间另按用户要求
+//   改为下一句歌词开始时才退场（尾句驻留到换曲/回退），不再沿用上游唱完即隐或 0.6s 短留白规则。
 (function () {
   'use strict'
 
@@ -166,8 +167,12 @@
   var ease = function (n) { return 0.5 - 0.5 * Math.cos(Math.PI * clamp(n, 0, 1)) }
 
   function miroPage(line, next) {
-    var end = next <= line.endTime + 0.6 ? next : line.endTime
-    var span = Math.max(0, end - line.startTime)
+    // 用户口径：笔画写完后继续驻留，到下一句歌词开始才消失；尾句无下一句则一直驻留到换曲/回退。
+    // end 取 next 使退场淡出在 [next-exit, next] 内完成、于 next 精确归零，下一行随即入场，两行不叠字。
+    // span 用有限值保证 enter/exit 有限；miroTiming 的书写 end 另取 min(line.endTime, next)，不被驻留拉长。
+    var end = Number.isFinite(next) ? next : Infinity
+    var spanEnd = Number.isFinite(end) ? end : Math.max(line.endTime, line.startTime + 1)
+    var span = Math.max(0, spanEnd - line.startTime)
     return {
       start: line.startTime,
       end: end,
