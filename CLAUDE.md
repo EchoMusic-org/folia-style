@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 插件的作用是替换宿主内置的歌词页——当宿主 `player.isLyricViewOpen` 变为 true 时，本插件挂载一个全屏覆盖层，在其中用 `<iframe>` 加载 `folia/bridge.html`（独立的可视化前端），通过 `postMessage` 与宿主双向通信。
 
-歌词动画体系是 **folia-major（React 项目）19 种歌词可视化模式的原生 JS 一比一复刻** + 1 种移植自 KUGOU-WAVE 首页漫游墙的照片墙样式（共 21 种；另含其 6 种背景系统与封面取色主题，另有自研 transparent 透明背景）。歌词数据不用原版的解析管线，而是沿用本插件现有获取方式：宿主 Pinia lyric store → `index.js` 归一化毫秒行 → postMessage → iframe 内适配为原版 Line 结构（秒）。
+歌词动画体系以 **folia-major（React 项目）歌词可视化模式的原生 JS 复刻**为主体，另有照片墙与波纹等外部/自研移植样式（当前共 **22 种模式**；背景系统含 7 种模式）。歌词数据不用原版的解析管线，而是沿用本插件现有获取方式：宿主 Pinia lyric store → `index.js` 归一化毫秒行 → postMessage → iframe 内适配为原版 Line 结构（秒）。
 
 没有构建、没有测试、没有 lint 配置。所有 JS 都是运行时直接由宿主/浏览器执行的源码——修改后直接由 EchoMusic 加载即可，不需要打包。
 
@@ -43,10 +43,10 @@ INTEGRATION.md           # bridge.html 接入规范（历史文档，集成已�
     anim.js                # framer-motion 等价引擎（spring 物理采样 + WAAPI 关键帧/补间）
     theme.js               # 封面取色主题链路（extractColors → 调色板分析 → 明暗五色主题 + 对比度求解）
     lyrics-data.js         # 行数据适配（宿主毫秒行 → 原版 Line 秒制 + renderHints 推导 + 行索引查找）
-    tunings.js             # 样式参数数据层：19 模式 + 背景的 schema（键/label/范围/默认）+ 读写/归一化/持久化 + 外观（字体/字幕/透明度）+ 随机池
+    tunings.js             # 样式参数数据层：22 模式 + 背景的 schema（键/label/范围/默认；可选 merge/normalize 跨字段钩子）+ 读写/归一化/持久化 + 外观 + 随机池
     subtitle-overlay.js    # 共享底部字幕（翻译/罗马音 + 下一句预览；读取 folia-appearance.subtitle 设置）
-    registry.js            # 21 种模式注册表（id/label/文件清单/vendor 懒加载/旧 id 映射；switchMode 传 tuning，previewCreate 供舞台用；smaa 为可选 vendor，缺失/加载失败只降级 FXAA 不阻断模式）
-  modes/                 # 21 种模式；统一接口 create(tuning) → { id, mount, setTheme, setLines, setFontScale, [setTuning], tick(frameState), destroy }
+    registry.js            # 22 种模式注册表（id/label/文件清单/vendor 懒加载/旧 id 映射；switchMode 传 tuning，previewCreate 供舞台/场景/缩略图用；smaa 为可选 vendor）
+  modes/                 # 22 种模式；统一接口 create(tuning) → { id, mount, setTheme, setLines, setFontScale, [setTuning], tick(frameState), destroy }
     classic.js liuguang 已并入  # 流光（原版 classic，逐词弹性 + 双层发光，默认模式；tuning: wordSpacing）
     cadenza.js             # 心象（pretext 排版 + hero 强调 + 碰撞回避散落 + 指数平滑逐帧驱动；tuning: fontScale/widthRatio/motionAmount/glowIntensity 插件扩展）
     partita.js             # 云阶（分块 stagger + 引导线）
@@ -64,6 +64,7 @@ INTEGRATION.md           # bridge.html 接入规范（历史文档，集成已�
     still.js               # 静止（低占用静态三行；无调参项）
     tune/ + tune.js        # 调谐（Pixi 网格着色器 + 位图字体像素歌词 + 像素小角色与桌宠小动作；18 文件 ~2600 行；自带 assets/tune/fusion-pixel-10px.fpx；tuning: character/scene/keywordColors 全程热更）
     wall/ + wall.js        # 照片墙（WebGPU only 卡片绘制 + CPU 命中检测 + 恒定 CSS 聚焦/悬停覆盖层；5 文件；tuning: quality/driftSpeed/cardScale/hoverLift 热更；依赖主程序队列 queue/queueIndex 与歌词）
+    miro/ + miro.js        # 米偌（Canvas 2D 纸面波纹 + AnimCJK 中线逐笔手写与字体 source-in 墨形 + 可选轻量雪夜 WebGL2 街景飘雪；复用 nebbia-core/nebbia-glyphs；tuning 5 项热更）
   backgrounds/           # 7 种背景系统（与模式同构的注册表 + 实例接口）
     background-registry.js # 背景注册表（transparent/common/latent/monet/nomand/sora/url）
     transparent.js         # 透明背景：不绘制内容，scrim 透出宿主窗口毛玻璃/透明材质（参照主程序歌词页 rgba(0,0,0,0.55)）；支持 setOverlayOpacity 滑块覆盖值（透明面板「背景透明度」，仅作用本插件 scrim）
@@ -93,7 +94,7 @@ INTEGRATION.md           # bridge.html 接入规范（历史文档，集成已�
 - 模式实例 `tick(frameState)` 每帧收到：`currentTime`（秒，含歌词矫正）、`dt`、`currentLineIndex`、`lines`（原版 Line 结构：`{startTime, endTime, words, fullText, translation, renderHints}`，秒制）、`theme`（五色 + animationIntensity）、`audioPower`（0~1）、`audioBands`（`{bass, lowMid, mid, vocal, treble}` 0~1；背景内部自行 ×255 还原原版值域）、`isPlaying`、`showText`、`songTitle/songArtist/songAlbum/coverUrl`。 另带主程序队列 `queue`（归一化曲目，含 title/artist/cover 等，照片墙样式用来铺照片卡片）与 `queueIndex`（当前曲目在队列中的下标）；预览/示例数据时桥接层会换成示例队列。纯音乐/无歌词阶段默认不调 `tick`，声明 `tickWithoutLyrics: true` 的模式（照片墙）会收到 `lines: []` 的帧继续驱动画面。
 - 主循环行索引用 `FoliaLyricsData.findLatestActiveLineIndex`（renderEndTime 内视为活动行），与原版 `findLatestActiveLineIndex` 行为一致。
 - 主题：切歌时 `FoliaTheme.buildThemeFromCover(coverUrl)` 异步取色生成；默认主题为原版"午夜墨染"（#09090b/#f4f4f5/#f4f4f5/#71717a）。
-- 字体：模式内一律走 `window.foliaGetLyricFontFamily()`（bridge.html 由宿主 `echo-folia:appearance` 设置），判空回退 `theme.fontFamily || 'sans-serif'`；主歌词字重经 `window.foliaGetLyricFontWeight(fallback)`（样式设置窗口「字体」页全局覆盖，0=自动走模式内置字重；已接 classic/cadenza/partita/tilt/claddagh，其余样式按自身设计字重渲染）。例外：调谐自带像素位图字体（`assets/tune/fusion-pixel-10px.fpx`，Fusion Pixel Font 子集，SIL OFL 1.1，授权在 `assets/licenses/tune/`），不读宿主歌词字体；字重取主题 `theme.fontWeight`（缺省 500）作为着色器笔画粗细。
+- 字体：模式内一律走 `window.foliaGetLyricFontFamily()`（bridge.html 由宿主 `echo-folia:appearance` 设置），判空回退 `theme.fontFamily || 'sans-serif'`；主歌词字重经 `window.foliaGetLyricFontWeight(fallback)`（样式设置窗口「字体」页全局覆盖，0=自动走模式内置字重；已接 classic/cadenza/partita/tilt/claddagh/miro，其余样式按自身设计字重渲染）。例外：调谐自带像素位图字体（`assets/tune/fusion-pixel-10px.fpx`，Fusion Pixel Font 子集，SIL OFL 1.1，授权在 `assets/licenses/tune/`），不读宿主歌词字体；字重取主题 `theme.fontWeight`（缺省 500）作为着色器笔画粗细。
 - 字号缩放经 `setFontScale`（全部模式消费），值来自 `folia-appearance.fontScale`。
 
 ## 宿主 API（`ctx`）实际使用面
@@ -153,7 +154,7 @@ iframe → 宿主（`bridge.html` 内 `parent.postMessage`）：
 - `window.FoliaBridge`：对样式设置窗口的桥接 API（状态快照 getState + 全部设置动作 setAnimMode/setIntensity/applyModeTuning/setBackgroundMode/applyBgTuning/setCoverBlur/透明接管/URL 背景增删选/字体三应用/歌词过滤/时间矫正/onFrame 实时帧订阅/setMainModePaused）。
 - 窗口（`window/style-window.js`）暴露 `window.FoliaStyleWindow = { open, close, isOpen, onModeChange, onBackgroundChange, onCoverBlurChange, onTransparentStateChange, onLyricSettingsChange, onAppearanceChange }`；bridge 状态变化时调用对应回调刷新窗口控件。窗口打开时 `setMainModePaused(true)` 暂停主页面模式/背景 tick（GPU 让给预览舞台），关闭恢复。
 - 时间轴：宿主 `position` 事件只在事件/心跳时发；iframe 用 `getLocalTimeMs()` 做本地外推，加上用户 `folia-timeOffset`（localStorage 存的歌词矫正秒数）得到 `effectiveLyricTimeMs()`——只影响歌词显示，绝不改真实播放进度。
-- 设置存储（localStorage）：`folia-animMode`（模式 id，旧 id 自动经 `FoliaRegistry.resolveId` 映射）、`folia-intensity`（calm/normal/chaotic）、`folia-backgroundMode`（7 种背景）、`folia-randomModePerSong`（每歌随机开关）、`folia-randomPool`（随机池模式 id 数组，空 = 全部）、`folia-tuning-<modeId>`（21 种模式样式参数 JSON，schema 与归一化在 `runtime/tunings.js`）、`folia-bgtuning-<bgId>`（背景参数 JSON：common 的 opacity/暗角 + latent/monet/nomand 全套）、`folia-appearance`（字体 tab + 字幕 tab：fontScale/fontWeight/visualizerOpacity/subtitle{enabled,opacity,background,upcomingBlur,fontScale}）、`folia-timeOffset`、`folia-lyricFilterEnabled/folia-lyricFilterRegex`、`folia-coverBlur`、`folia-urlBackgrounds`（url 背景列表 JSON）、`folia-transparentOpacity`（透明背景滑块覆盖值 0~100）、`folia-transparentFrost`（毛玻璃三段持久选择 off/foreground/always，null=跟随宿主）、`folia-wallpaperSupportEnabled`（动态壁纸支持开关，默认 true；同时镜像写宿主窗口 localStorage 供壁纸窗口读取）。滑块与三段均为歌词页专属偏好：进入歌词页自动应用（接管宿主），退出歌词页由宿主回写快照还原，不写主程序持久设置；壁纸窗口内一律跳过窗口材质接管、设置回写与歌词网络请求。
+- 设置存储（localStorage）：`folia-animMode`（模式 id，旧 id 自动经 `FoliaRegistry.resolveId` 映射）、`folia-intensity`（calm/normal/chaotic）、`folia-backgroundMode`（7 种背景）、`folia-randomModePerSong`（每歌随机开关）、`folia-randomPool`（随机池模式 id 数组，空 = 全部）、`folia-tuning-<modeId>`（22 种模式样式参数 JSON，schema 与归一化在 `runtime/tunings.js`）、`folia-bgtuning-<bgId>`（背景参数 JSON：common 的 opacity/暗角 + latent/monet/nomand 全套）、`folia-appearance`（字体 tab + 字幕 tab：fontScale/fontWeight/visualizerOpacity/subtitle{enabled,opacity,background,upcomingBlur,fontScale}）、`folia-timeOffset`、`folia-lyricFilterEnabled/folia-lyricFilterRegex`、`folia-coverBlur`、`folia-urlBackgrounds`（url 背景列表 JSON）、`folia-transparentOpacity`（透明背景滑块覆盖值 0~100）、`folia-transparentFrost`（毛玻璃三段持久选择 off/foreground/always，null=跟随宿主）、`folia-wallpaperSupportEnabled`（动态壁纸支持开关，默认 true；同时镜像写宿主窗口 localStorage 供壁纸窗口读取）。滑块与三段均为歌词页专属偏好：进入歌词页自动应用（接管宿主），退出歌词页由宿主回写快照还原，不写主程序持久设置；壁纸窗口内一律跳过窗口材质接管、设置回写与歌词网络请求。
 
 壁纸窗口队列来源（照片墙等依赖 `queue` 的模式）：壁纸窗口不水合 `playlist` store，本地队列可能只有当前一首，因此 `index.js` 在壁纸模式用 `wallpaperQueue` 覆盖 `getQueueState()`——主窗口常驻经 `BroadcastChannel('folia-style-wallpaper-queue')` 监听激活队列签名广播归一化歌曲列表并应答 `request-queue`，壁纸窗口同时用只读 `window.electron.storage.getPlaybackSnapshot()`（激活队列原生全量水合，缺漏再调 `getPlaybackQueue`）做首次/兜底读取，队列更新后重推 `echo-folia:snapshot`。
 
@@ -172,14 +173,23 @@ iframe → 宿主（`bridge.html` 内 `parent.postMessage`）：
 - 波纹 GPU 性能与合成契约（真机 180Hz 屏 + 宿主 `transparent/layered` 毛玻璃窗口实测）：① 背景 pass（`AudioVisualizerEffect`）是重片元计算，原全分辨率单 draw 占约 12~13% GPU；现由 `ripple-gpu.js` 先画到 `BG_RENDER_SCALE=0.5` 的半分辨率离屏纹理，再用内联 `BG_BLIT_WGSL` 上采样管线（`getBlitPipeline` 按 device WeakMap 缓存、复用 `shared.bgl`/`pipelineLayout`）贴到主画布，文字层仍在主画布原分辨率叠加，画质不变（`ripple-shaders.js` 产物未改）。② `base.css` 中 `#settings-menu` / `#queue-panel` 非 `.open` 时必须 `visibility: hidden`（配 `visibility` 延迟过渡保留淡出/滑出动画）——仅靠 `opacity:0` 或 `translateX(100%)` 移出屏幕仍会让 `backdrop-filter` 参与合成。③ `.ctrl-progress-fill` 不加 `width` transition：在带 `backdrop-filter` 的控制胶囊内，`width` 过渡会在 180Hz 下每帧触发 layout/paint 并周期性打断毛玻璃离屏模糊缓存，形成“过山车”式 GPU 脉冲；现保持每 0.05% 阈值直接写 width（单步约 0.1px 无感）。④ 剩余底噪中约 14% 是每次 `context.getCurrentTexture()` 呈现的交换链/宿主透明窗口合成固有开销，与绘制频率成正比，非泄漏。
 - 通用 GPU 模式钩子：根节点 `data-gpu-state` 取 `initializing/ready/unsupported/lost`；实例可选实现 `hasRenderedFrame()` 与 `renderForFreeze()`（在冻结同一同步栈内以 `dt=0` 提交 swapchain 帧）。`window/frozen-picture.js` 的 `stageHasContent` 识别这些状态与 `hasRenderedFrame`，冻结前优先调 `renderForFreeze()`（未实现则 `wall` 沿用 `tick(dt:0)`），使 WebGPU 交换纹理在呈现清空前被立即 `drawImage` 复制。
 
+### 米偌（miro）移植约定
+
+- `miro`（`order: 27.5`，紧跟雾笺 27 与上游相对顺序一致；`modes/miro.js` + `modes/miro/` 下 `miro-core`/`miro-strokes`/`miro-snow`/`miro-snow-glsl`），移植自 folia-major `src/components/visualizer/miro/`。纯原生 Canvas 2D + 雪夜 WebGL2，无第三方 vendor；`file` 前置包含 `modes/nebbia/nebbia-core.js`（`resolveNebbiaPalette`）与 `nebbia-glyphs.js`（AnimCJK 中线/字形缓存），由注册表懒加载并按路径去重，**不需要**在 `bridge.html` 加 script 标签。
+- **手写笔画源（授权硬约束）**：上游米偌用 WebGPU 模型（`services/fontStrokes`）从字体光栅推理笔画轮廓，权重 `strokes-full6/own2` 为 **CC BY-NC-ND 4.0 且仅限 Folia 官方分发**，严禁移植到插件或依赖宿主私有 IPC。插件改用已随附的 AnimCJK `assets/nebbia-strokes.json`（APL，授权在 `licenses/nebbia-strokes/`），笔画遮罩改为「中线圆头笔刷 `setLineDash`」而不再依赖上游 `outlines`/`brush[k]`，随后用当前字体 `fillText` 以 `source-in` 取墨——因此笔锋/粗细跟随主程序歌词字体本身。仅 `isModelChar`（基本区汉字/假名/ー/々）手写，拉丁/标点按上游走线性淡入。笔顺数据 `loadNebbiaStrokes()` resolve 前只画淡入、**不调用冻结判定**，避免首行字被冻结成永久普通字。
+- **行时间口径**：插件 `lyrics-data.js` 未标 `estimatedWordTiming` 且把 `endTime` 拉成下一行起点；`miro-core.normalizeMiroLines` 在模式内部补回上游口径（真实 `characters` 用末字 `endTime`，纯 LRC 用 `estimateLrcLineEndTime` 阅读时长封顶 + `estimatedWordTiming`），不改全局适配层。行选择用 `FoliaLyricPhase.computeLyricPhase`（支持前奏/间奏/曲终消隐），不直接用 bridge 的 `currentLineIndex`。
+- **尺寸/能量/透明度映射**：`audioPower` 按插件 `0~1` 传给 `drawMiroPaper` 的 `powerMax=1`；`setFontScale` 保存实例字号缩放（bridge frameState 不带 `lyricsFontScale`）；题注字号/开关读 `FoliaTunings.getAppearance().subtitle`（localStorage 读取统一 200ms 节流，勿每帧调 `getState()/getAppearance()/FoliaDualTheme.getState()`）。`tuning.transparent` 透出下方所选背景；主页面 `backgroundMode==='transparent'`（桌面透明）与壁纸「仅歌词」（根类 `folia-wallpaper-clear`）对应上游 `desktop`：隐藏纸面且强制不启用雪夜；缩略图（`config.previewMode`）恒画纸面。题注直接画在主行下方，主宿主（`#folia-mode-host`）下只调 `FoliaSubtitleOverlay.hide()`（不调全局 `destroy()`），非主宿主不动共享字幕。
+- **雪夜着色器独立**：插件 `modes/nebbia/nebbia-glsl.js` 是旧版，缺 `uSnowNight/uSnowLight/snowGround/snowman` 分支；米偌用 `modes/miro/miro-snow-glsl.js`（由 `dev/build-miro-snow-glsl.mjs [folia-major路径]` 从钉死源文件提取拼装生成、产物入库勿手改），不改动雾笺共享 GLSL。`NebbiaSnowFall` 精简内联在 `miro-snow.js`（避免拖入 `nebbia-snow.js` 顶层依赖链）；雪花用 2D 白圆点绘制；WebGL2 不可用时降级为 `#172236` 底色 + 渐变遮罩 + 飘雪（状态标记用 `data-snow-state`，**勿用** `data-gpu-state="unsupported"` 以免被冻结缩略图当失败拒收）。
+- **tunings schema 跨字段钩子**：`tunings.js` 支持可选 `schema.merge(held, patch, merged)`（`set` 落盘前调用，用于「打开雪夜顺带关背景透明」）与 `schema.normalize(out)`（`resolveBySchema` 末尾统一互斥收敛）；模式 `setTuning` 也按前后值对比维持 draft 热更互斥。雪夜开启时 `themeColorMix` 以 `visibleWhen: {key:'snowNight', neq:true}` 隐藏（上游为 disabled，panel-kit 无 disabled 控件）。
+
 ## 样式设置二级窗口（`folia/window/`）
 
-复刻上游 folia-major VisPlayground：StudioWindow 外壳（暗层 + 居中 1240×780，头部返回 + 标题）、左侧示例舞台（内置示例歌词/实时画面双源 + 暂停 + 舞台背景预览实例）、样式架（20 样式 + 随机，canvas 简化缩略图）、右侧 420px 设置列五页（动画/背景/字体/字幕/全局）。
+复刻上游 folia-major VisPlayground：StudioWindow 外壳（暗层 + 居中 1240×780，头部返回 + 标题）、左侧舞台（真实渲染镜像 `FoliaBridge.mirrorRealRendering` 驱动主实例，无播放时切示例歌词数据 + 舞台暂停）、样式架（22 样式 + 随机，活实例冻结缩略图 + canvas 简笔兜底）、右侧 420px 设置列五页（动画/背景/字体/字幕/全局）。
 
 - **draft/commit 语义**：滑条 input 只更新 draft 并经 `setTuning` 热更舞台实例（实时反馈），change（松手）才写 localStorage 并应用到主页面；不支持热更的模式松手后重建舞台与主页面实例。网格/开关/分段即时 commit。
 - **缩略图**：活实例冻结快照（window/frozen-picture.js，复刻上游 preview/ 管线：真实模式实例挂与播放页等大的离屏舞台、poster 帧渲染、画好且静止后整棵 DOM 冻结克隆——canvas drawImage 拷贝 + 动画当前值写死内联，随即销毁实例并 loseContext 回收 WebGL 上下文）；全页串行做图 + LRU 32 缓存 + 两次空台降级回 canvas 简笔图（缓存 dataURL）；随主题变化缓存失效。
 - **明确不做**：字体样式选择与自定义字体（字体族跟随宿主）、画布图片上传池（tempera layerImages）、背景自定义图片上传。
-- **已知取舍**：cappella 头像来源对已渲染消息不回溯；字幕内容（翻译/罗马音）跟随宿主歌词页设置（iframe 内 secondary 为混合值，不可拆分）；字重全局覆盖仅接 classic/cadenza/partita/tilt/claddagh 五个模式（machi/花火/雾笺按上游 ownFontSize 自动排版不接）。
+- **已知取舍**：cappella 头像来源对已渲染消息不回溯；字幕内容（翻译/罗马音）跟随宿主歌词页设置（iframe 内 secondary 为混合值，不可拆分）；字重全局覆盖接 classic/cadenza/partita/tilt/claddagh 与米偌（miro 经 `foliaGetLyricFontWeight(400)`），machi/花火/雾笺等按上游排版字重处理。
 
 ## 场景（`folia/scenes/`，与歌词模式/背景并列的第三类）
 

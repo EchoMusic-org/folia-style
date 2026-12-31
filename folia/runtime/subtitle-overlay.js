@@ -168,7 +168,10 @@
 
     if (!shown) {
       shown = true
+      // 回调前容器可能被切模式的 destroy() 置空或重建：钉住当前节点并校验身份，避免 null.style 或写到新容器
+      var shownContainer = container
       requestAnimationFrame(function () {
+        if (!container || container !== shownContainer) return
         container.style.opacity = String(resolvedOpacity)
         container.style.transform = 'translateY(0)'
       })

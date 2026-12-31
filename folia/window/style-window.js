@@ -247,7 +247,7 @@
       classic: { rotate: 0 }, cadenza: { italic: true }, partita: { stagger: 4 },
       fume: { serif: true }, tilt: { tilt: true }, monet: { frame: true },
       sonnet: { thin: true }, tempera: { blocks: true }, lumiere: { glow: true },
-      hanabi: { burst: true }, nebbia: { fog: true }, machi: { frame: true },
+      hanabi: { burst: true }, nebbia: { fog: true }, miro: { serif: true, arc: true }, machi: { frame: true },
       claddagh: { ring: true }, pendolo: { arc: true }, cappella: { dots: true },
       diorama: { depth: true }, still: { flat: true }, tune: { pixel: true, arc: true },
       ripple: { ring: true, arc: true, glow: true }

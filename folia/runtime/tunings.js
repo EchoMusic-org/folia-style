@@ -1,7 +1,7 @@
 // 样式参数（tuning）数据层：schema 定义 + 读写 + 归一化 + 持久化。
 // schema 移植自 folia-major 各样式 tuning.ts / *SettingsPanel.tsx（键、默认值、范围、中文 label），
 // 仅收录插件实际消费的键（未消费的键开了无效，不列入；差异见各模式注释与插件 CLAUDE.md）。
-// 21 种模式 + 7 种背景。
+// 22 种模式 + 7 种背景。
 // 存储键：模式 folia-tuning-<modeId>、背景 folia-bgtuning-<bgId>、外观 folia-appearance、随机池 folia-randomPool。
 // 模式 create(tuning) / 背景 create(config) 经 resolveModeTuning / resolveBgTuning 得到完整归一化对象。
 (function () {
@@ -582,6 +582,34 @@
         ]}
       ]
     },
+    // miro（米偌）：纸面流动波纹 + AnimCJK 逐笔手写（墨形取主程序歌词字体），可选雾笺雪夜街景；
+    // snowNight 与 transparent 按上游 tuning.ts 互斥，merge/normalize 钩子由 resolveBySchema 与 modeApi.set 调用。
+    miro: {
+      label: '米偌',
+      merge: function (held, patch, merged) {
+        if (patch && patch.snowNight === true) merged.transparent = false
+        else if (patch && patch.transparent === true) merged.snowNight = false
+        return merged
+      },
+      normalize: function (out) {
+        out.snowNight = out.snowNight === true && out.transparent !== true
+        return out
+      },
+      groups: [
+        { title: '米偌', keys: [
+          { key: 'snowNight', label: '雾笺 · 雪夜街道', type: 'switch', default: false,
+            hint: '用轻量版雾笺街景和飘雪替换纸面。与背景透明互斥，播放页透明时透出桌面。' },
+          { key: 'swapTranslation', label: '主歌词与译文互换', type: 'switch', default: false,
+            hint: '逐笔书写译文，原文放在下方。没有译文的行照常书写原文。' },
+          { key: 'transparent', label: '背景透明', type: 'switch', default: false,
+            hint: '隐藏米偌的纸面和波纹，显示所选背景。播放页透明时透出桌面。' },
+          { key: 'keywordColors', label: '关键字着色', type: 'switch', default: true },
+          // 上游雪夜时 SliderRow disabled；雪夜下纸面/墨色/题注色均不用 palette，插件 panel-kit 无 disabled 故隐藏
+          { key: 'themeColorMix', label: '主题色占比', type: 'slider', min: 0, max: 1, step: 0.01, unit: 'percent', default: 1,
+            hint: '0% 使用米偌原色，100% 让纸面、波纹、歌词和字幕跟随主题。', visibleWhen: { key: 'snowNight', neq: true } }
+        ]}
+      ]
+    },
     // still（静止）无调参项
   }
 
@@ -779,6 +807,8 @@
     Object.keys(src).forEach(function (topKey) {
       if (!topKnown[topKey]) out[topKey] = src[topKey]
     })
+    // 可选跨字段归一钩子（如米偌 snowNight/transparent 互斥）
+    if (typeof schema.normalize === 'function') return schema.normalize(out) || out
     return out
   }
 
@@ -827,7 +857,10 @@
         var schema = schemaOf(schemas, id)
         if (!schema) return null
         var held = readJson(prefix + id, {})
-        var next = resolveBySchema(schema, mergePatch(held, patch || {}))
+        var merged = mergePatch(held, patch || {})
+        // 可选合并钩子：需要感知本次 patch 键（而非合并后全量值）的跨字段规则，如米偌开启雪夜顺带关背景透明
+        if (typeof schema.merge === 'function') merged = schema.merge(held, patch || {}, merged) || merged
+        var next = resolveBySchema(schema, merged)
         writeJson(prefix + id, next)
         return next
       },

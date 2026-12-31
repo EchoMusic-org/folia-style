@@ -1,5 +1,5 @@
 // 模式注册表：替代 bridge.html 中硬编码的 modeMap，对齐 folia-major 的 visualizer registry。
-// 21 种歌词动画模式；旧 localStorage id 自动映射到新 id。
+// 22 种歌词动画模式；旧 localStorage id 自动映射到新 id。
 // 每个模式暴露统一生命周期：
 //   create(tuning) → { id, mount, setTheme, setLines, tick, destroy, [setFontScale], [setTuning] }
 // create(tuning)：tuning 为归一化后的样式参数对象（undefined 时模式用内置默认），由设置窗口调参传入。
@@ -23,7 +23,7 @@
     twgl: { file: 'vendor/twgl-full.min.js', globalCheck: function () { return window.twgl } }
   }
 
-  // 21 种模式定义（19 种沿用原版 BUILTIN_VISUALIZER_MODES 的 order，另加照片墙与波纹）
+  // 模式定义（前 19 种沿用本地对齐原版 BUILTIN_VISUALIZER_MODES 的 order，另加米偌、照片墙与波纹）
   // file 可为单个路径或路径数组（大体量模式按模块拆分，按数组顺序加载）
   // 调谐（tune）为 Pixi 模式（移植自 folia-major tune/，order 5 排在最前）：网格着色器 + 位图歌词精灵 + 像素小角色
   var MODES = [
@@ -161,6 +161,17 @@
       'modes/nebbia/nebbia-gl.js',
       'modes/nebbia.js'
     ], globalName: 'FoliaModeNebbia', vendor: [], order: 27, majorId: 'nebbia' },
+    // 米偌：纸面波纹 + AnimCJK 逐笔手写 Canvas 2D + 可选轻量雪夜 WebGL2（移植自 folia-major miro/，上游 order 29.25 紧跟雾笺 29）；
+    // 复用雾笺 nebbia-core（resolveNebbiaPalette）与 nebbia-glyphs（中线/字形缓存），loadScript 按路径去重不会重复执行
+    { id: 'miro', legacyIds: [], label: '米偌', file: [
+      'modes/nebbia/nebbia-core.js',
+      'modes/nebbia/nebbia-glyphs.js',
+      'modes/miro/miro-snow-glsl.js',
+      'modes/miro/miro-strokes.js',
+      'modes/miro/miro-core.js',
+      'modes/miro/miro-snow.js',
+      'modes/miro.js'
+    ], globalName: 'FoliaModeMiro', vendor: [], order: 27.5, majorId: 'miro' },
     // 町景为大体量 three 模式（移植自 folia-major machi/），拆为 machi/ 下多模块 + 3 个场景
     { id: 'machi', legacyIds: [], label: '町景', file: [
       'modes/machi/machi-types.js',
