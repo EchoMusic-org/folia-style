@@ -223,6 +223,7 @@ function normalizeLyricLine(ctx, line, index, lines) {
     text: text(line?.text),
     secondary: lyricSecondary(ctx, line),
     characters: lyricCharacters(line),
+    characters_estimated: Boolean(line?.charactersEstimated),
     duration_ms: nextStartMs > startMs ? Math.max(400, nextStartMs - startMs) : 4800,
   }
 }
@@ -397,6 +398,7 @@ function createPlayerFrame(ctx, closeOverlay, bridgeOptions) {
                 line.time_ms,
                 line.text,
                 line.secondary,
+                line.characters_estimated ? 1 : 0,
                 line.characters
                   .map((character) =>
                     [character.text, character.startTime, character.endTime].join(','),

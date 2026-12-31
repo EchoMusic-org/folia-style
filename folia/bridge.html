@@ -345,6 +345,9 @@ var CUSTOM_RAF_ID_BASE=1000000;
 var customRafNextId=CUSTOM_RAF_ID_BASE;
 var customRafScheduledId=0;
 var lastCustomRafAt=0;
+// 非壁纸帧控路径的原生 rAF 兜底定时器表（rafId → timeoutId）
+var nativeRafFallbackTimers=new Map();
+var NATIVE_RAF_FALLBACK_MS=18;
 
 function ensureCustomRafLoop(){
   if(customRafScheduledId||!customRafCallbacks.size||wallpaperFrameMode.frozen)return;
@@ -368,13 +371,36 @@ function runCustomRafFrame(now){
   ensureCustomRafLoop();
 }
 window.requestAnimationFrame=function(cb){
-  if(!wallpaperRafControlled||typeof cb!=='function')return nativeRequestAnimationFrame(cb);
+  if(typeof cb!=='function')return nativeRequestAnimationFrame(cb);
+  if(!wallpaperRafControlled){
+    // 跨源 OOPIF 可能被 Chromium 误判 document.hidden（画面仍满幅可见、IO 比例为 1），原生 rAF 被完全暂停，
+    // 导致 bridge tick 与模式内 rAF 回调停摆（字位置在、状态机却不推进高亮）。原生 rAF 18ms 未触发则用定时器兜底执行。
+    var rafId=nativeRequestAnimationFrame(function(now){
+      var pendingTimer=nativeRafFallbackTimers.get(rafId);
+      if(pendingTimer!==undefined){
+        clearTimeout(pendingTimer);
+        nativeRafFallbackTimers.delete(rafId);
+      }
+      cb(now);
+    });
+    var fallbackTimer=setTimeout(function(){
+      nativeRafFallbackTimers.delete(rafId);
+      nativeCancelAnimationFrame(rafId);
+      cb(performance.now());
+    },NATIVE_RAF_FALLBACK_MS);
+    nativeRafFallbackTimers.set(rafId,fallbackTimer);
+    return rafId;
+  }
   var id=customRafNextId++;
   customRafCallbacks.set(id,cb);
   ensureCustomRafLoop();
   return id;
 };
 window.cancelAnimationFrame=function(id){
+  if(nativeRafFallbackTimers.has(id)){
+    clearTimeout(nativeRafFallbackTimers.get(id));
+    nativeRafFallbackTimers.delete(id);
+  }
   if(typeof id==='number'&&id>=CUSTOM_RAF_ID_BASE){
     customRafCallbacks.delete(id);
     if(!customRafCallbacks.size&&customRafScheduledId){

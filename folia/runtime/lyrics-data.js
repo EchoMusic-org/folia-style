@@ -1,7 +1,8 @@
 // 歌词行数据适配层：folia-style 现有获取方式（主程序 lyric store → postMessage 毫秒行）
 // 与 folia-major 可视化器 Line 结构（秒）之间的桥。
-// 宿主行结构：{ time_ms, text, secondary, characters:[{text,startTime,endTime}], duration_ms }
+// 宿主行结构：{ time_ms, text, secondary, characters:[{text,startTime,endTime}], characters_estimated, duration_ms }
 //   - characters 的 startTime/endTime 为毫秒（与 time_ms 同基准，见主程序 lyric store）
+//   - characters_estimated 对应主程序 charactersEstimated（纯 LRC 整行占位 / 无逐字标签估算），映射为 estimatedWordTiming
 // 原版 Line 结构：{ startTime, endTime, words, fullText, translation, renderHints }（秒）
 // renderHints 的推导公式与 folia-major src/utils/lyrics/renderHints.ts 完全一致。
 (function () {
@@ -33,9 +34,9 @@
     var durationMs = Math.max(0, Number(rawLine.duration_ms) || 0)
     var endTime = (startMs + durationMs) / 1000
 
-    var rawChars = (rawLine.characters && rawLine.characters.length)
-      ? rawLine.characters
-      : buildEvenCharactersMs(rawLine)
+    var hasChars = Boolean(rawLine.characters && rawLine.characters.length)
+    var estimated = Boolean(rawLine.characters_estimated) || !hasChars
+    var rawChars = hasChars ? rawLine.characters : buildEvenCharactersMs(rawLine)
 
     var words = rawChars.map(function (ch) {
       return {
@@ -52,7 +53,9 @@
       fullText: String(rawLine.text || ''),
       translation: String(rawLine.secondary || ''),
       romanization: '',
-      isWordByWord: Boolean(rawLine.characters && rawLine.characters.length)
+      isWordByWord: hasChars && !estimated,
+      // 标记逐字时间为估算而来（纯 LRC 整行占位字符 / 无逐字标签 KRC 均分），供模式按估算节奏处理
+      estimatedWordTiming: estimated
     }
 
     // 微行/短行/普通行的节奏档位（与原版管线一致）
