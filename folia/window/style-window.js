@@ -208,230 +208,57 @@
     updatePauseButton()
   }
 
-  // ===== 样式架 =====
-  var thumbCache = {}   // modeId → dataURL（主题变化时失效重建）
-  var thumbThemeKey = ''
-
-  function drawThumb(canvas, modeId, theme, isRandom) {
-    var w = 160
-    var h = 100
-    canvas.width = w
-    canvas.height = h
-    var ctx = canvas.getContext('2d')
-    if (!ctx) return
+  // ===== 样式架（预生产静态简笔画缩略图） =====
+  // 缩略图始终使用 window/thumb-sketches.js 中预绘制的静态 SVG 线稿，不再实时创建模式实例冻结取帧；
+  // 配色经 --thumb-* CSS 变量下发到样式架，跟随当前主题底色/主色/强调色自动适配深浅主题。
+  function syncThumbPalette(shelfEl, theme) {
     var bg = (theme && theme.backgroundColor) || '#09090b'
-    var primary = (theme && theme.primaryColor) || '#f4f4f5'
-    var accent = (theme && theme.accentColor) || '#00f5d4'
-    ctx.fillStyle = bg
-    ctx.fillRect(0, 0, w, h)
-    if (isRandom) {
-      // 随机卡片：四分色块 + 中心问号
-      var colors = [primary, accent, (theme && theme.secondaryColor) || '#71717a', mixHex(bg, accent, 0.35)]
-      var cw = w / 2
-      var ch = h / 2
-      for (var i = 0; i < 4; i += 1) {
-        ctx.globalAlpha = 0.5
-        ctx.fillStyle = colors[i]
-        ctx.fillRect((i % 2) * cw, Math.floor(i / 2) * ch, cw, ch)
-      }
-      ctx.globalAlpha = 1
-      ctx.fillStyle = '#ffffff'
-      ctx.font = '600 30px sans-serif'
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      ctx.fillText('?', w / 2, h / 2 + 2)
-      return
-    }
-    // 样式卡片：主题底色 + 两行示例文字（主色/强调色），按样式做特征化微调
-    var variants = {
-      classic: { rotate: 0 }, cadenza: { italic: true }, partita: { stagger: 4 },
-      fume: { serif: true }, tilt: { tilt: true }, monet: { frame: true },
-      sonnet: { thin: true }, tempera: { blocks: true }, lumiere: { glow: true },
-      hanabi: { burst: true }, nebbia: { fog: true }, miro: { serif: true, arc: true }, machi: { frame: true },
-      claddagh: { ring: true }, pendolo: { arc: true }, cappella: { dots: true },
-      diorama: { depth: true }, still: { flat: true }, tune: { pixel: true, arc: true },
-      ripple: { ring: true, arc: true, glow: true }
-    }
-    var v = variants[modeId] || {}
-    var fontStack = v.serif ? 'Georgia, "Noto Serif SC", serif' : '"PingFang SC", "Microsoft YaHei", sans-serif'
-    ctx.save()
-    ctx.translate(w / 2, h / 2)
-    if (v.tilt) ctx.rotate(-0.06)
-    if (v.ring) {
-      ctx.strokeStyle = accent
-      ctx.globalAlpha = 0.55
-      ctx.beginPath()
-      ctx.ellipse(0, 0, w * 0.36, h * 0.3, -0.6, 0, Math.PI * 2)
-      ctx.lineWidth = 1.5
-      ctx.stroke()
-      ctx.globalAlpha = 1
-    }
-    if (v.arc) {
-      ctx.strokeStyle = accent
-      ctx.globalAlpha = 0.5
-      ctx.beginPath()
-      ctx.arc(w * 0.12, h * 0.1, h * 0.72, -0.5, 1.6)
-      ctx.lineWidth = 1.5
-      ctx.stroke()
-      ctx.globalAlpha = 1
-    }
-    if (v.blocks) {
-      ctx.globalAlpha = 0.24
-      ctx.fillStyle = accent
-      ctx.fillRect(-w * 0.34, -h * 0.28, w * 0.2, h * 0.5)
-      ctx.fillStyle = primary
-      ctx.fillRect(w * 0.1, -h * 0.1, w * 0.24, h * 0.44)
-      ctx.globalAlpha = 1
-    }
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.font = (v.thin ? '300 ' : '600 ') + (v.depth ? '20px ' : '19px ') + fontStack
-    if (v.glow) {
-      ctx.shadowColor = accent
-      ctx.shadowBlur = 14
-    }
-    if (v.italic) ctx.font = 'italic ' + ctx.font
-    ctx.fillStyle = v.flat ? primary : mixHex(primary, accent, 0.25)
-    ctx.fillText('夜色漫过', v.stagger ? -6 : 0, v.depth ? -12 : -10)
-    ctx.fillStyle = accent
-    ctx.fillText('窗台与星', v.stagger ? 6 : 0, v.depth ? 12 : 12)
-    ctx.restore()
-    if (v.frame) {
-      ctx.strokeStyle = 'rgba(255,255,255,0.28)'
-      ctx.strokeRect(6.5, 6.5, w - 13, h - 13)
-    }
-    if (v.dots) {
-      ctx.fillStyle = accent
-      for (var d = 0; d < 6; d += 1) {
-        ctx.globalAlpha = 0.5
-        ctx.beginPath()
-        ctx.arc(14 + d * 12, 12, 2.4, 0, Math.PI * 2)
-        ctx.fill()
-      }
-      ctx.globalAlpha = 1
-    }
-  }
-
-  function mixHex(a, b, ratio) {
-    function parse(hex) {
-      var s = String(hex || '#000000').replace('#', '')
-      if (s.length === 3) s = s[0] + s[0] + s[1] + s[1] + s[2] + s[2]
-      var n = parseInt(s, 16)
-      return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
-    }
-    var ca = parse(a)
-    var cb = parse(b)
-    var out = ca.map(function (c, i) {
-      return Math.round(c + (cb[i] - c) * ratio)
-    })
-    return 'rgb(' + out.join(',') + ')'
-  }
-
-  // ===== 冻结快照缩略图适配：克隆保持离屏舞台原始尺寸（960×600），按卡片实际宽整体缩放 =====
-  var FROZEN_STAGE_W = (window.FoliaFrozenPicture && window.FoliaFrozenPicture.STAGE_WIDTH) || 960
-  var frozenThumbMap = new Map()   // 卡片 → 已挂载的冻结节点（卡片尺寸变化时更新 scale）
-  var frozenThumbObserver = null
-  function ensureFrozenObserver() {
-    if (frozenThumbObserver || typeof ResizeObserver !== 'function') return frozenThumbObserver
-    frozenThumbObserver = new ResizeObserver(function (entries) {
-      entries.forEach(function (entry) {
-        var node = frozenThumbMap.get(entry.target)
-        if (node) fitFrozenThumb(node, entry.target)
-      })
-    })
-    return frozenThumbObserver
-  }
-  function fitFrozenThumb(node, card) {
-    var w = card.clientWidth
-    if (w > 0) node.style.transform = 'scale(' + (w / FROZEN_STAGE_W) + ')'
-  }
-  /** 隐藏简笔 canvas、插入冻结快照并按当前卡片宽缩放（窗口/列数变化由 ResizeObserver 跟随）。 */
-  function mountFrozenThumb(node, card, canvas, label) {
-    canvas.style.display = 'none'
-    node.classList.add('fsw-frozen-thumb')
-    card.insertBefore(node, label)
-    fitFrozenThumb(node, card)
-    var obs = ensureFrozenObserver()
-    if (obs) {
-      frozenThumbMap.set(card, node)
-      obs.observe(card)
-    }
+    var fg = (theme && theme.primaryColor) || '#f4f4f5'
+    var ac = (theme && theme.accentColor) || '#00f5d4'
+    var mix = window.FoliaColorMix && window.FoliaColorMix.mixColors
+      ? window.FoliaColorMix.mixColors
+      : null
+    var st = shelfEl.style
+    st.setProperty('--thumb-bg', bg)
+    st.setProperty('--thumb-fg', fg)
+    st.setProperty('--thumb-ac', ac)
+    st.setProperty('--thumb-sf', mix ? mix(bg, fg, 0.14) : bg)
+    st.setProperty('--thumb-tint', mix ? mix(bg, ac, 0.26) : ac)
+    st.setProperty('--thumb-mut', mix ? mix(bg, fg, 0.48) : fg)
   }
 
   function renderShelf() {
     var refs = root._refs
     var st = getState()
-    var themeKey = (st.theme && (st.theme.accentColor + st.theme.primaryColor + st.theme.backgroundColor)) || ''
-    if (themeKey !== thumbThemeKey) {
-      thumbCache = {}
-      thumbThemeKey = themeKey
-    }
+    syncThumbPalette(refs.shelf, st.theme)
     var modes = window.FoliaRegistry.getModeOptions()
     refs.shelfCount.textContent = '(' + (modes.length + 1) + ')'
     refs.shelf.innerHTML = ''
-    // 卡片整批重建：解除上一批的尺寸观察，避免观察已移除的旧卡片
-    if (frozenThumbObserver) {
-      frozenThumbObserver.disconnect()
-      frozenThumbMap.clear()
-    }
     modes.forEach(function (mode) {
       var card = document.createElement('button')
       card.className = 'fsw-shelf-card'
       card.type = 'button'
       card.title = mode.label
-      var canvas = document.createElement('canvas')
-      card.appendChild(canvas)
-      var label = document.createElement('span')
-      label.className = 'fsw-shelf-label'
-      label.textContent = mode.label
-      card.appendChild(label)
       if (mode.id === st.animMode && !st.randomModePerSong) card.classList.add('active')
       card.addEventListener('click', function () {
         bridge().setRandomPerSong(false)
         bridge().setAnimMode(mode.id)
       })
       refs.shelf.appendChild(card)
-      // 缩略图：优先活实例冻结快照（真实渲染），不可用时回退 canvas 简笔图（缓存 dataURL）
-      var key = mode.id
-      var frozen = window.FoliaFrozenPicture
-        ? window.FoliaFrozenPicture.peek(mode.id, st.theme, 'default')
-        : null
-      if (frozen) {
-        // cloneNode 不复制 canvas 位图，经 FoliaFrozenPicture.clone 重画后再挂载
-        // （frozen 非空即代表命名空间存在，这里只需再探 clone 方法是否可用）
-        var frozenCopy = window.FoliaFrozenPicture.clone
-          ? window.FoliaFrozenPicture.clone(frozen)
-          : frozen.cloneNode(true)
-        mountFrozenThumb(frozenCopy, card, canvas, label)
-      } else if (thumbCache[key]) {
-        drawThumbFromCache(canvas, thumbCache[key])
-        // 排队做真实快照（串行做图，好了换上）
-        if (window.FoliaFrozenPicture) {
-          window.FoliaFrozenPicture.request(mode.id, st.theme, 'default', function (node) {
-            if (node && card.isConnected) mountFrozenThumb(node, card, canvas, label)
-          })
-        }
-      } else {
-        drawThumb(canvas, mode.id, st.theme, false)
-        thumbCache[key] = canvas.toDataURL()
-        if (window.FoliaFrozenPicture) {
-          window.FoliaFrozenPicture.request(mode.id, st.theme, 'default', function (node) {
-            if (node && card.isConnected) mountFrozenThumb(node, card, canvas, label)
-          })
-        }
+      // 预生产的静态简笔画 SVG（纯装饰 aria-hidden），底部样式名标签由 CSS 渐变衬底
+      if (window.FoliaThumbSketches) {
+        card.insertAdjacentHTML('afterbegin', window.FoliaThumbSketches.get(mode.id))
       }
+      var label = document.createElement('span')
+      label.className = 'fsw-shelf-label'
+      label.textContent = mode.label
+      card.appendChild(label)
     })
     // 随机卡片
     var randomCard = document.createElement('button')
     randomCard.className = 'fsw-shelf-card random'
     randomCard.type = 'button'
     randomCard.title = '随机'
-    var randomCanvas = document.createElement('canvas')
-    randomCard.appendChild(randomCanvas)
-    var randomLabel = document.createElement('span')
-    randomLabel.className = 'fsw-shelf-label'
-    randomLabel.textContent = '随机'
-    randomCard.appendChild(randomLabel)
     if (st.randomModePerSong) randomCard.classList.add('active')
     randomCard.addEventListener('click', function () {
       // 开启每首歌随机并立即随机挑选一个模式（空池 = 全部参与）
@@ -447,21 +274,13 @@
       }
     })
     refs.shelf.appendChild(randomCard)
-    if (thumbCache['random']) {
-      drawThumbFromCache(randomCanvas, thumbCache['random'])
-    } else {
-      drawThumb(randomCanvas, 'random', st.theme, true)
-      thumbCache['random'] = randomCanvas.toDataURL()
+    if (window.FoliaThumbSketches) {
+      randomCard.insertAdjacentHTML('afterbegin', window.FoliaThumbSketches.get('random'))
     }
-  }
-
-  function drawThumbFromCache(canvas, dataUrl) {
-    var img = new Image()
-    img.onload = function () {
-      var ctx = canvas.getContext('2d')
-      if (ctx) ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-    }
-    img.src = dataUrl
+    var randomLabel = document.createElement('span')
+    randomLabel.className = 'fsw-shelf-label'
+    randomLabel.textContent = '随机'
+    randomCard.appendChild(randomLabel)
   }
 
   function refreshShelfActive() {
@@ -1473,7 +1292,6 @@
     onThemeSourceChange: function () {
       if (!state.open) return
       syncThemeVars()
-      thumbCache = {}
       renderShelf()
       if (state.tab === 'global' || state.tab === 'common') renderTab()
     }

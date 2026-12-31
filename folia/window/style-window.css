@@ -135,14 +135,28 @@
 .fsw-shelf-card{
   position:relative;border:none;padding:0;cursor:pointer;
   border-radius:12px;overflow:hidden;
-  aspect-ratio:16/10; /* 卡片恒定比例：canvas 换成冻结快照（display:none）后行高不再塌陷 */
+  aspect-ratio:16/10; /* 卡片恒定比例 16:10，内部静态简笔画 SVG 等比铺满 */
   background:var(--st-card);
   box-shadow:0 0 0 1px var(--st-line);
   transition:box-shadow 0.15s ease,transform 0.15s ease;
 }
 .fsw-shelf-card:hover{transform:translateY(-1px);box-shadow:0 0 0 1px var(--st-line2)}
 .fsw-shelf-card.active{box-shadow:0 0 0 2px var(--fsw-accent,#00f5d4)}
-.fsw-shelf-card canvas{display:block;width:100%;aspect-ratio:16/10;object-fit:cover}
+.fsw-shelf-card .fsw-thumb-svg{
+  display:block;width:100%;height:auto;aspect-ratio:16/10;pointer-events:none;
+  background:var(--thumb-bg,#09090b);
+}
+/* 预生产简笔画的取色类：全部引用样式架上的 --thumb-* 主题变量（由 style-window.js 下发） */
+.fsw-sk-bg{fill:var(--thumb-bg,#09090b)}
+.fsw-sk-sf{fill:var(--thumb-sf,#232327)}
+.fsw-sk-tint{fill:var(--thumb-tint,#123c38)}
+.fsw-sk-fg{fill:var(--thumb-fg,#f4f4f5)}
+.fsw-sk-ac{fill:var(--thumb-ac,#00f5d4)}
+.fsw-sk-mut{fill:var(--thumb-mut,#71717a)}
+.fsw-sk-sfg{fill:none;stroke:var(--thumb-fg,#f4f4f5);stroke-linecap:round;stroke-linejoin:round}
+.fsw-sk-sac{fill:none;stroke:var(--thumb-ac,#00f5d4);stroke-linecap:round;stroke-linejoin:round}
+.fsw-sk-smut{fill:none;stroke:var(--thumb-mut,#71717a);stroke-linecap:round;stroke-linejoin:round}
+.fsw-sk-sbg{fill:none;stroke:var(--thumb-bg,#09090b);stroke-linecap:round;stroke-linejoin:round}
 .fsw-shelf-label{
   position:absolute;left:0;right:0;bottom:0;
   padding:14px 6px 5px;
@@ -150,7 +164,6 @@
   background:linear-gradient(transparent,rgba(0,0,0,0.62));
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
-.fsw-shelf-card.random canvas{background:var(--st-pv)}
 
 /* ===== 右列：设置列 ===== */
 .fsw-col{
@@ -399,13 +412,6 @@
 }
 .fsw-import-box:focus{border-color:var(--fsw-accent,#00f5d4)}
 .fsw-import-box.invalid{border-color:var(--st-err)}
-
-/* 活实例冻结快照缩略图：克隆根保持离屏舞台原始尺寸（960×600），
-   由 JS 按卡片实际宽 transform:scale 整体缩小（resize 跟随），此层只负责裁剪与圆角 */
-.fsw-frozen-thumb{
-  position:absolute;left:0;top:0;right:0;bottom:0;overflow:hidden;border-radius:inherit;
-  pointer-events:none;
-}
 
 /* 多选开关组 */
 .fsw-multi{display:flex;flex-wrap:wrap;gap:6px;flex:1;min-width:0}

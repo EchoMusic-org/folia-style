@@ -396,7 +396,7 @@
         streetCanvas.removeEventListener('webglcontextrestored', onContextRestored)
       }
       if (rootEl && rootEl.parentNode) rootEl.parentNode.removeChild(rootEl)
-      // 画布脱离 DOM 后释放 WebGL 上下文配额（对齐上游与 frozen-picture 约定）
+      // 画布脱离 DOM 后释放 WebGL 上下文配额（对齐上游约定）
       if (gl && !gl.isContextLost()) {
         try {
           var ext = gl.getExtension('WEBGL_lose_context')

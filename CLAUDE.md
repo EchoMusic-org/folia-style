@@ -28,6 +28,7 @@ INTEGRATION.md           # bridge.html 接入规范（历史文档，集成已�
   window/                # 歌词样式设置二级窗口（复刻 folia-major VisPlayground/StudioWindow）
     style-window.css       # 窗口外壳/舞台/样式架/设置列/控件套件样式（--fsw-* 主题变量）
     style-window.js        # 窗口主体：五页设置列（动画/背景/字体/字幕/全局）+ 开关窗 + 桥接回调
+    thumb-sketches.js      # 样式架预生产的静态 SVG 简笔画（22 模式 + 随机），纯静态字符串，无实例/抓帧
     panel-kit.js           # 控件套件（行/滑条 draft-gate/开关/分段/网格选项/颜色/输入 + schema 渲染器）
     sample-stage.js        # 示例舞台：内置示例歌词 + 预览时钟（builtin）/ bridge 实时帧（live），模式实例管理
   runtime/               # 公共运行时（folia-major utils 的原生 JS 移植 + 自研动画引擎）
@@ -45,7 +46,7 @@ INTEGRATION.md           # bridge.html 接入规范（历史文档，集成已�
     lyrics-data.js         # 行数据适配（宿主毫秒行 → 原版 Line 秒制 + renderHints 推导 + 行索引查找）
     tunings.js             # 样式参数数据层：22 模式 + 背景的 schema（键/label/范围/默认；可选 merge/normalize 跨字段钩子）+ 读写/归一化/持久化 + 外观 + 随机池
     subtitle-overlay.js    # 共享底部字幕（翻译/罗马音 + 下一句预览；读取 folia-appearance.subtitle 设置）
-    registry.js            # 22 种模式注册表（id/label/文件清单/vendor 懒加载/旧 id 映射；switchMode 传 tuning，previewCreate 供舞台/场景/缩略图用；smaa 为可选 vendor）
+    registry.js            # 22 种模式注册表（id/label/文件清单/vendor 懒加载/旧 id 映射；switchMode 传 tuning，previewCreate 供预览舞台/场景表面第二实例用；smaa 为可选 vendor）
   modes/                 # 22 种模式；统一接口 create(tuning) → { id, mount, setTheme, setLines, setFontScale, [setTuning], tick(frameState), destroy }
     classic.js liuguang 已并入  # 流光（原版 classic，逐词弹性 + 双层发光，默认模式；tuning: wordSpacing）
     cadenza.js             # 心象（pretext 排版 + hero 强调 + 碰撞回避散落 + 指数平滑逐帧驱动；tuning: fontScale/widthRatio/motionAmount/glowIntensity 插件扩展）
@@ -161,7 +162,7 @@ iframe → 宿主（`bridge.html` 内 `parent.postMessage`）：
 壁纸帧率契约由 `bridge.html` 内直接处理：监听 `window` `message` 中 `channel==='echomusic:wallpaper-frame'`，包装 `window.requestAnimationFrame/cancelAnimationFrame` 按 `fps` 节流、`frozen` 停排帧并给根节点挂 `folia-wallpaper-frozen` 停 CSS 动画，每次收到设定即 `parent.postMessage({channel:'echomusic:wallpaper-frame-ack'})` 回执宿主 `pluginFrameGate`。未收到契约消息前保持原生 rAF 不变。
 - 背景切换幂等（同 id 重复调用返回现有实例）；config 由 `buildBackgroundConfig(mode)` 组装（common 的 `useCoverColorBg` 跟随 `folia-coverBlur`，opacity/暗角来自 `folia-bgtuning-common`；latent/monet/nomand 整包来自 tuning；transparent/url 维持原专用通道）。背景参数变更经 `applyBgTuning` 销毁重建实例。
 
-新增模式的路径：按 `TRANSPILE_GUIDE.md` 写 `modes/xxx.js`（工厂 `window.FoliaModeXxx.create(tuning)`，tuning 接线见模式接口一节）→ `runtime/registry.js` 注册（大体量模式用模块数组）→ `runtime/tunings.js` 加 schema（无可调参数则不加，窗口显示"这个样式没有参数"）。样式架与设置列由 schema 驱动，无需改窗口代码。vendor 依赖（pixi/three/pretext）由注册表在加载模式前自动懒加载。
+新增模式的路径：按 `TRANSPILE_GUIDE.md` 写 `modes/xxx.js`（工厂 `window.FoliaModeXxx.create(tuning)`，tuning 接线见模式接口一节）→ `runtime/registry.js` 注册（大体量模式用模块数组）→ `runtime/tunings.js` 加 schema（无可调参数则不加，窗口显示"这个样式没有参数"）。样式架与设置列由 schema 驱动，无需改窗口代码；新增模式还需在 `window/thumb-sketches.js` 的 `SKETCH_BODIES` 补一张对应简笔画（缺省回退 classic 简笔画）。vendor 依赖（pixi/three/pretext）由注册表在加载模式前自动懒加载。
 
 ### 波纹（ripple）与 WebGPU 冻结约定
 
@@ -171,7 +172,7 @@ iframe → 宿主（`bridge.html` 内 `parent.postMessage`）：
 - 波纹实时音频律动（`modes/ripple/ripple-wave.js` 的 `createBeatDetector` + `createWaveBackground` live 分支）：① 事件 `t` 用逐帧外推的 `playbackMs`（不能用 `spec.timePos`——原生 `time-update` 每 250ms 才更新一次，会量化节拍时间）；**冷却与断流判定用频谱帧到达时刻 `spec.receivedAt`（单调时钟），不用播放时间**——宿主每 5 秒的位置心跳会把本地外推时间重新对时，实测单次可回跳三百多毫秒，拿播放时间算冷却会吞掉之后半秒的鼓点。同理 `ripple.js` 把跳变分两档：`seeked`（回退 >50ms 等）只重定位模拟游标，`hardSeek`（`seekSeq` / 曲目键变化，或回退 >450ms / 前跳 >900ms 兜底）才 `detector.reset()`。② 双频段正通量检测：底鼓 45~170Hz 与军鼓/中高频 170~1300Hz 各自独立自适应门槛（过去约 2s `mean+k×std+floor`，零前瞻帧立即触发），频段均值按对数 bin 的线性频率重叠宽度积分；底鼓给高亮慢扩圆环、军鼓给中亮快扩圆环并拉开 `i/s` 动态范围；灵敏度 0.5~2 映射门槛缩放，最小间隔（底鼓 190ms / 中高频 170ms / 全局 100ms）；帧到达间隔 >500ms 或播放时间倒退 >450ms 自动重播种。③ 不要改回原版针对 Web Audio `-100~-30dB` 字节频谱调出的 `smooth*1.16+0.04` 绝对能量阈值（在宿主 `-74~-6dB` 对数 bins 上几乎永不触发）。④ **live 与 sim 共用源原版的推进/消失机制，唯一区别是新圆环只在检测到节拍时产生**（不做任何按音频能量的连续调制，勿加回变速时钟、光斑呼吸、圆环亮度衰减；也不要让画面在无节拍时静止）：波纹时钟两种模式都按墙钟匀速推进，底波始终流动；`triggerLiveEvent` 与源节拍触发写法一致（轮转槽位，`amp=i*0.7+0.3`、`speed=s`、`acc=0`），之后每帧 `acc += 2*speed`、`amp` 不衰减，圆环带着原有强度向外走，走出波源包络（半径 0.8 屏高）自然不可见；曲线目标按最近一次节拍的年龄给出——1200ms 内取 `i*0.7+0.3` / `s*0.7+0.3` 且 `leftCircleR=0.27`，之后回到基线 0.3 并在 1200~1800ms 把 `leftCircleR` 线性收回 0.15。WGSL 中 `curveI` 按 `clamp(curveI*5+0.2, 0.2, 0.6)` 映射，输入 ≥0.08 即饱和，所以两种模式下左缘底波幅实际恒为上限。⑤ `wave.update` 在 `dtSec=0`（暂停、冻结取帧）时沿用上一帧的模式与曲线输出、不推进任何状态，调用方此时传入的 `mode` 不起作用。⑥ **`audioDrive` 开启就只由音频驱动，任何情况下都不回退模拟律动**（样式预览、poster、频谱中断、无频谱来源都一样，勿加回兜底）：`ripple.js` 此时恒走 live，频谱帧超过 350ms 未更新或为空只是不喂检测器，底波照常流动但不产生新圆环；模拟律动（sim，固定 108 BPM 演示事件）仅在 `audioDrive` 关闭时使用。
 - 波纹帧率限制（`tunings.js` ripple「渲染」组 `frameRate`：30 / 45 / 60 / 120 / 0，默认 0=无限制，label「无限制」）：只作用于 `modes/ripple.js` 的 `tick` 节流（间隔判定 `now - lastTickRenderAt < 1000/fps - 1`，未产出首帧前不节流），跳过帧只更新 `lastFrameSnapshot` 不推进波形与 GPU；实际执行帧以真实墙钟间隔（上限 0.1s）作 `dtOverride` 传入 `stepFrame` 保证扩散速度不变慢。`setTuning` 改 `frameRate` 时重置 `lastTickRenderAt` 立即生效，`renderForFreeze` 与初始化首帧强制渲染不受限。
 - 波纹 GPU 性能与合成契约（真机 180Hz 屏 + 宿主 `transparent/layered` 毛玻璃窗口实测）：① 背景 pass（`AudioVisualizerEffect`）是重片元计算，原全分辨率单 draw 占约 12~13% GPU；现由 `ripple-gpu.js` 先画到 `BG_RENDER_SCALE=0.5` 的半分辨率离屏纹理，再用内联 `BG_BLIT_WGSL` 上采样管线（`getBlitPipeline` 按 device WeakMap 缓存、复用 `shared.bgl`/`pipelineLayout`）贴到主画布，文字层仍在主画布原分辨率叠加，画质不变（`ripple-shaders.js` 产物未改）。② `base.css` 中 `#settings-menu` / `#queue-panel` 非 `.open` 时必须 `visibility: hidden`（配 `visibility` 延迟过渡保留淡出/滑出动画）——仅靠 `opacity:0` 或 `translateX(100%)` 移出屏幕仍会让 `backdrop-filter` 参与合成。③ `.ctrl-progress-fill` 不加 `width` transition：在带 `backdrop-filter` 的控制胶囊内，`width` 过渡会在 180Hz 下每帧触发 layout/paint 并周期性打断毛玻璃离屏模糊缓存，形成“过山车”式 GPU 脉冲；现保持每 0.05% 阈值直接写 width（单步约 0.1px 无感）。④ 剩余底噪中约 14% 是每次 `context.getCurrentTexture()` 呈现的交换链/宿主透明窗口合成固有开销，与绘制频率成正比，非泄漏。
-- 通用 GPU 模式钩子：根节点 `data-gpu-state` 取 `initializing/ready/unsupported/lost`；实例可选实现 `hasRenderedFrame()` 与 `renderForFreeze()`（在冻结同一同步栈内以 `dt=0` 提交 swapchain 帧）。`window/frozen-picture.js` 的 `stageHasContent` 识别这些状态与 `hasRenderedFrame`，冻结前优先调 `renderForFreeze()`（未实现则 `wall` 沿用 `tick(dt:0)`），使 WebGPU 交换纹理在呈现清空前被立即 `drawImage` 复制。
+- 通用 GPU 模式钩子：根节点 `data-gpu-state` 取 `initializing/ready/unsupported/lost`；实例可选实现 `hasRenderedFrame()` 与 `renderForFreeze()`（在同一同步栈内以 `dt=0` 提交 swapchain 帧，供需要同步定格画面的调用方使用）。样式架缩略图已改为静态简笔画，不再离屏冻结实例。
 
 ### 米偌（miro）移植约定
 
@@ -184,10 +185,10 @@ iframe → 宿主（`bridge.html` 内 `parent.postMessage`）：
 
 ## 样式设置二级窗口（`folia/window/`）
 
-复刻上游 folia-major VisPlayground：StudioWindow 外壳（暗层 + 居中 1240×780，头部返回 + 标题）、左侧舞台（真实渲染镜像 `FoliaBridge.mirrorRealRendering` 驱动主实例，无播放时切示例歌词数据 + 舞台暂停）、样式架（22 样式 + 随机，活实例冻结缩略图 + canvas 简笔兜底）、右侧 420px 设置列五页（动画/背景/字体/字幕/全局）。
+复刻上游 folia-major VisPlayground：StudioWindow 外壳（暗层 + 居中 1240×780，头部返回 + 标题）、左侧舞台（真实渲染镜像 `FoliaBridge.mirrorRealRendering` 驱动主实例，无播放时切示例歌词数据 + 舞台暂停）、样式架（22 样式 + 随机，预生产静态 SVG 简笔画缩略图）、右侧 420px 设置列五页（动画/背景/字体/字幕/全局）。
 
 - **draft/commit 语义**：滑条 input 只更新 draft 并经 `setTuning` 热更舞台实例（实时反馈），change（松手）才写 localStorage 并应用到主页面；不支持热更的模式松手后重建舞台与主页面实例。网格/开关/分段即时 commit。
-- **缩略图**：活实例冻结快照（window/frozen-picture.js，复刻上游 preview/ 管线：真实模式实例挂与播放页等大的离屏舞台、poster 帧渲染、画好且静止后整棵 DOM 冻结克隆——canvas drawImage 拷贝 + 动画当前值写死内联，随即销毁实例并 loseContext 回收 WebGL 上下文）；全页串行做图 + LRU 32 缓存 + 两次空台降级回 canvas 简笔图（缓存 dataURL）；随主题变化缓存失效。
+- **缩略图**：始终使用预生产的静态简笔画（`window/thumb-sketches.js` 中按各模式视觉特征绘制的 160×100 SVG 线稿字符串，`FoliaThumbSketches.get(modeId)` 查表返回，`random` 为随机卡片图），**不再实时创建模式实例、离屏渲染冻结 DOM 或抓 canvas 位图**（原 `frozen-picture.js` 管线已删除）。配色经 `.fsw-sk-*` 类引用 `.fsw-shelf` 上的 `--thumb-*` CSS 变量（`syncThumbPalette` 用 `FoliaColorMix.mixColors` 从主题底色/主色/强调色派生浅底色块 `sf`、强调雾面 `tint`、弱字色 `mut`），主题变化时 `renderShelf()` 直接重挂静态 SVG 字符串，无实例、无 rAF、无额外 WebGL/WebGPU 上下文开销。
 - **明确不做**：字体样式选择与自定义字体（字体族跟随宿主）、画布图片上传池（tempera layerImages）、背景自定义图片上传。
 - **已知取舍**：cappella 头像来源对已渲染消息不回溯；字幕内容（翻译/罗马音）跟随宿主歌词页设置（iframe 内 secondary 为混合值，不可拆分）；字重全局覆盖接 classic/cadenza/partita/tilt/claddagh 与米偌（miro 经 `foliaGetLyricFontWeight(400)`），machi/花火/雾笺等按上游排版字重处理。
 
@@ -219,7 +220,7 @@ iframe → 宿主（`bridge.html` 内 `parent.postMessage`）：
 - **纹理与画质**：封面由 `createImageBitmap` 等比缩放并保留宽高比，`texture_2d_array` 以不超过设备限制的 32 层小页渐增分配；连续纹理页 run 分批绘制，不按页重排遮挡顺序。封面并发上限 6，过期请求取消、位图及时关闭；画质对应纹理边长 512/448/384/256/192 与 DPR 上限 2/2/1.5/1/1。LRU 闲置预算为 512/224/192/160/128；当前可见唯一封面超过预算时允许按页扩大驻留，避免满屏卡片永久变成占位，离开视口后释放超额槽位与空页。
 - **裁剪与屏内保障**：逐列求扩展投影视锥与列带的交集，根据交集长度扫描行段，不再从整面墙的世界 AABB 顶部固定扫描 30 行。候选按真实屏幕投影区分屏内、外圈缓冲与预取；相机投影变化时及时重算。画质数量预算仅限制屏外预取，真正屏内的卡片超过预算时仍保留，避免强透视四角出现整片空缺；因此极端视角可能提高显存与绘制成本。跨近裁剪面的卡片保留可见多边形并继续提交 GPU，渐变颜色按数值记录缓存，避免卡片较多时逐帧重复解析。
 - **最高画质封面预取**：ultra 将封面加载范围独立扩展到视口外约四分之三短边距离，按离视口的距离选择最多 256 张额外唯一封面，通过 `preloadCovers` 预取，不新增绘制实例或 DOM。真实绘制的请求优先，并发上限仍为 6，纯预取在离开范围或阻挡可见请求时可取消；已在屏外完成上传的封面首次进屏直接显示，不重启占位色块淡入。其它画质不启用额外预取。ultra 的更大缓存会增加显存占用。
-- **缩略图冻结**：预览使用 `FoliaSampleStage.buildSampleQueue` 的确定性渐变占位。`window/frozen-picture.js` 通过 `data-gpu-state` 等待照片墙就绪，不把初始化文字缓存为最终画面；实测交换纹理呈现后 `drawImage` 可读到全透明，因此冻结前同步提交一帧并在同一回调立即复制，后续缓存克隆复制的是 2D 位图，不是照片墙渲染降级。空画布探针使用 CPU 读回配置，销毁后不保留 GPU 纹理。
+- **缩略图**：照片墙的货架缩略图与其余模式一致，使用 `window/thumb-sketches.js` 预绘制的「封面卡片墙 + 中央聚焦卡歌词」静态简笔画，不再离屏启动 WebGPU 实例做冻结快照。
 - **验证边界**：已在 Electron 的 NVIDIA 硬件适配器上验证着色器、封面 cover 裁切与透明、270 张唯一封面分页及回收、多实例单设备与设备丢失联动、缺失 API/空适配器/fallback/设备申请失败/上下文失败/初始化中销毁，以及缩略图冻结和缓存复制。聚焦覆盖层投影位置与旧版一致，测试舞台稳态 DOM 从 287 降至 21，未见 tile/lane 节点；此样本不能代替 ultra 满屏高刷新率、所有宿主窗口、长时间内存与真实触控板手感的完整验收。
 
 ## 上游三大样式移植（町景 / 花火 / 雾笺）
